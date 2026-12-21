@@ -1,0 +1,40 @@
+{
+  "timezone": "Asia/Shanghai",
+  "apps": [
+    { "id": "coord", "env": "LEAD" },
+    { "id": "build", "env": "BUILD" },
+    { "id": "check", "env": "CHECK" },
+    { "id": "ops", "env": "OPS" }
+  ],
+  "roles": [
+    {
+      "id": "lead",
+      "app": "coord",
+      "name": "协调",
+      "instructions": "确认范围、分派任务、汇总结果及需要用户决定的事项。"
+    },
+    {
+      "id": "dev",
+      "app": "build",
+      "name": "开发",
+      "instructions": "按验收条件修改和测试。汇报结果和验证依据。",
+      "sandbox": "workspace-write",
+      "workspace": "project",
+      "parallel": 2,
+      "git": { "base": "main", "reviewer": "review", "merge": true, "package": true, "operator": "operator" }
+    },
+    {
+      "id": "review",
+      "app": "check",
+      "name": "审查",
+      "instructions": "审查实际差异，报告已证实的问题和证据。"
+    },
+    {
+      "id": "operator",
+      "app": "ops",
+      "name": "运维",
+      "instructions": "处理巡检、容量、配置和已获批准的变更，核对结果。",
+      "operations": true
+    }
+  ]
+}

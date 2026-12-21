@@ -1,0 +1,10 @@
+# 使用自定义 Responses 服务时，放在独立的 CODEX_HOME/config.toml。
+# 用自己的服务地址、模型名替换示例，密钥由实例目录的 codex.env 提供。
+model_provider = "gateway"
+model = "example-model"
+
+[model_providers.gateway]
+name = "Custom gateway"
+base_url = "https://gateway.example.com/v1"
+wire_api = "responses"
+env_key = "GATEWAY_API_KEY"

@@ -1,0 +1,26 @@
+{
+  "apps": [{ "id": "main", "defaultRole": "lead", "groups": "mention" }],
+  "roles": [
+    {
+      "id": "lead",
+      "name": "项目协调",
+      "app": "main",
+      "instructions": "梳理目标、拆分任务、分配工作、汇总交付。",
+      "delegates": ["writer", "editor"]
+    },
+    {
+      "id": "writer",
+      "name": "撰稿",
+      "app": "main",
+      "instructions": "依据需求完成初稿和修改，在工作区保存文稿。",
+      "sandbox": "workspace-write",
+      "delegates": ["editor"]
+    },
+    {
+      "id": "editor",
+      "name": "编辑",
+      "app": "main",
+      "instructions": "检查事实和行文，简明指出具体修改建议。"
+    }
+  ]
+}
