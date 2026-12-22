@@ -10,6 +10,7 @@ import { snapshot } from "../src/codex/settings.ts";
 import { init, loadTeam, validate } from "../src/config.ts";
 import { roleCard, settingsCard } from "../src/cards/index.ts";
 import { cardMarkdown } from "../src/feishu/markdown.ts";
+import { Bot } from "../src/feishu/bot.ts";
 import { serverOptions } from "../src/codex/rpc.ts";
 
 test("SDK 标准化消息与表单，按同一所有者跨应用核对，按发卡会话校验操作者", async (t) => {
@@ -93,6 +94,28 @@ test("私聊命令立即生效，清空偏好恢复默认值", async (t) => {
 test("代码块保留原样，缩进和勾选项转换成飞书 Markdown", () => {
   const input = "1. 列表\n  - [x] 任务\n```sh\n  - 照抄\n```";
   assert.equal(cardMarkdown(input), "1. 列表\n    - ☑ 任务\n```sh\n  - 照抄\n```");
+});
+test("每张卡片最多五张表，代码示例不计数，超出的表按行保留字段和内容", () => {
+  const table = "| 时段 | 数量 |\n| :--- | ---: |\n| 周一 | 42 |";
+  const first = ["~~~md\n" + table + "\n~~~", ...Array(5).fill(table)].join("\n\n");
+  assert.equal(cardMarkdown(first), first);
+  const rest = "\n\n地区 | 备注\n:--|--:\n东部 | 甲\\|乙\n\n" + table.replace("周一", "周二");
+  const result = cardMarkdown(first + rest + "\n\n结论");
+  assert.ok(result.startsWith(first));
+  const extra = result.slice(first.length);
+  assert.doesNotMatch(extra, /--/);
+  for (const s of ["地区", "备注", "东部", "甲\\|乙", "时段", "数量", "周二", "42", "结论"])
+    assert.ok(extra.includes(s));
+});
+test("飞书更新卡片时，接口返回的业务错误也能触发回退", async () => {
+  const bot = new Bot("test", "test");
+  const api = bot.channel.rawClient.im.v1.message;
+  api.patch = async (request) => {
+    assert.equal(request?.path.message_id, "card");
+    assert.deepEqual(JSON.parse(request!.data.content), { schema: "2.0" });
+    return { code: 230099 };
+  };
+  await assert.rejects(bot.updateCard("card", { schema: "2.0" }), { code: 230099 });
 });
 test("首次应用独立 AI 团队不夹带其他职责，已有配置不能覆盖", (t) => {
   const home = folder(t);

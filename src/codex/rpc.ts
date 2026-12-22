@@ -55,7 +55,7 @@ export class Codex implements Rpc {
       if (!this.closed) this.onDisconnect();
     });
     await this.request("initialize", {
-      clientInfo: { name: "feishu_codex_bot", title: "飞书助手", version: "1.2.0" },
+      clientInfo: { name: "feishu_codex_bot", title: "飞书助手", version: "1.2.1" },
       capabilities: { experimentalApi: true },
     });
     ws.send(JSON.stringify({ method: "initialized" }));

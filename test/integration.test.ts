@@ -214,6 +214,116 @@ test("输入中表情全程可撤，进度与正文分开，失败或超长自�
   assert.equal(bot.messages.length, 4);
   assert.equal(bot.typed.size, 0);
 });
+test("七张表流式写入和收尾都只更新同一张卡片，不另外发送原文", async () => {
+  const bot = new FakeBot();
+  const update = bot.updateCard.bind(bot);
+  let rejected = 0;
+  bot.updateCard = async (id, card: any) => {
+    const body = card.body.elements[0].content;
+    if ((body.match(/\| --- \| --- \|/g) ?? []).length > 5) {
+      rejected++;
+      throw Object.assign(new Error(), { code: 230099 });
+    }
+    await update(id, card);
+  };
+  const out = new Output(bot, "chat", "助手");
+  out.show("input");
+  out.flush();
+  await delay(1);
+  for (let i = 1; i <= 7; i++) {
+    out.onEvent({
+      method: "item/agentMessage/delta",
+      params: { itemId: "answer", delta: `| 日期 | 量 |\n| --- | --- |\n| 第${i}天 | ${i} |\n\n` },
+    });
+    out.flush();
+    await delay(1);
+  }
+  await out.finish();
+  const card = bot.cards.get("card0").card;
+  assert.equal(rejected, 0);
+  assert.equal(bot.cards.size, 1);
+  assert.match(card.header.title.content, /完成/);
+  for (let i = 1; i <= 7; i++) assert.ok(card.body.elements[0].content.includes("第" + i + "天"));
+  assert.equal(bot.messages.length + bot.typed.size, 0);
+});
+
+test("进度更新被拒后原卡仍会刷新，能放下的长回答保留开头", async () => {
+  const bot = new FakeBot();
+  const update = bot.updateCard.bind(bot);
+  const id = await bot.sendCard("chat", {});
+  const out = new Output(bot, "chat", "助手", id);
+  out.show();
+  let reject = true;
+  bot.updateCard = async (id, card) => {
+    if (reject) {
+      reject = false;
+      throw Object.assign(new Error(), { code: 230099 });
+    }
+    await update(id, card);
+  };
+  out.flush();
+  await delay(1);
+  out.onEvent({ method: "item/agentMessage/delta", params: { itemId: "a", delta: "开头" } });
+  out.flush();
+  await delay(1);
+  assert.equal(bot.cards.get(id).card.body.elements[0].text.content, "开头");
+  const answer = "开头" + "x".repeat(8200);
+  await out.finish(undefined, answer);
+  assert.equal(bot.cards.get(id).card.body.elements[0].content, answer);
+  assert.equal(bot.messages.length, 0);
+});
+
+test("进度请求在收尾期间失败时仍写入最终卡，富文本被拒时在原卡显示纯文本", async () => {
+  const bot = new FakeBot();
+  const update = bot.updateCard.bind(bot);
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let attempts = 0;
+  bot.updateCard = async (id, card: any) => {
+    if (++attempts === 1) {
+      started.resolve();
+      return gate.promise;
+    }
+    if (card.body.elements[0].tag === "markdown") throw Object.assign(new Error(), { code: 230099 });
+    await update(id, card);
+  };
+  const id = await bot.sendCard("chat", {});
+  const out = new Output(bot, "chat", "助手", id);
+  out.show("input");
+  out.flush();
+  await started.promise;
+  const finished = out.finish(undefined, "完整内容");
+  gate.reject(new Error("progress"));
+  await finished;
+  const card = bot.cards.get(id).card;
+  assert.equal(bot.messages.length + bot.typed.size, 0);
+  assert.match(card.header.title.content, /完成/);
+  assert.equal(card.body.elements[0].text.content, "完整内容");
+  assert.equal(card.body.elements.length, 1);
+});
+
+test("正文无法放入卡片时先移除进行中和停止按钮，原文只交付一次", async () => {
+  const bot = new FakeBot();
+  const update = bot.updateCard.bind(bot);
+  const id = await bot.sendCard("chat", {});
+  const out = new Output(bot, "chat", "助手", id);
+  out.show("input");
+  const body = "完整答复";
+  bot.updateCard = async (id, card: any) => {
+    if (JSON.stringify(card).includes(body)) throw new Error("rejected");
+    await update(id, card);
+  };
+  await Promise.all([out.finish(undefined, body), out.finish(undefined, body)]);
+  const card = JSON.stringify(bot.cards.get(id).card);
+  assert.match(card, /完成.*下方/);
+  assert.doesNotMatch(card, /进行中|停止|完整答复/);
+  assert.deepEqual(
+    bot.messages.map((m) => m.text),
+    [body],
+  );
+  assert.equal(bot.typed.size, 0);
+});
+
 test("循环与派单入口只创建一次，等待不依赖人发消息触发", async (t) => {
   const { hub, db, send, rpc, bot } = mockHub(t);
   rpc.answer = '{"outcome":"done","summary":"任务完成"}';

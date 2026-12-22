@@ -3,6 +3,14 @@ import type { Notification } from "../codex/rpc.ts";
 import { renderCard, type Port, type CardView } from "./bot.ts";
 import { cardMarkdown, answerText } from "./markdown.ts";
 
+const fitsCard = (text: string) => Buffer.byteLength(JSON.stringify(text)) <= 23000;
+function cardError(stage: string, error: unknown) {
+  const e = error as { code?: unknown; response?: { data?: { code?: unknown; msg?: string } } };
+  const code = e?.response?.data?.code ?? e?.code;
+  const detail = /ErrCode:\s*(\d+)/.exec(e?.response?.data?.msg ?? "")?.[1];
+  console.warn("卡片" + stage + "失败", typeof code === "number" ? code : "unknown", detail ?? "");
+}
+
 export const steps: Record<string, string> = {
   reasoning: "正在分析",
   commandExecution: "正在运行命令",
@@ -30,7 +38,7 @@ export class Output {
   private done = false;
   private lastFlush = 0;
   private stopped = false;
-  private fallback = false;
+  private preview: "markdown" | "plain" | "off" = "markdown";
   private literal = false;
   constructor(
     private bot: Port,
@@ -103,37 +111,58 @@ export class Output {
     if (method === "error" && p.willRetry) this.step = "连接中断，正在重试";
     if (this.active && Date.now() - this.start >= 2000 && Date.now() - this.lastFlush >= 1000) this.flush();
   }
-  private view() {
+  private view(text: string, plain = false) {
     const secs = Math.floor((Date.now() - this.start) / 1000);
-    const clean = answerText(this.text, this.literal, !this.done);
-    const answer = this.lastError || clean || (this.done ? (this.stopped ? "已停止。" : "已处理。") : "");
-    const text = Buffer.byteLength(answer) > 23000 ? "答案较长，已分段发送。" : answer;
     return renderCard({
       role: this.role,
       runId: this.id,
       state: this.state,
       stopping: this.stopped,
-      text: cardMarkdown(text),
+      text,
+      plain,
       step: `${this.step} · ${secs} 秒`,
       footer: "",
     });
   }
   flush() {
-    if (!this.active || this.fallback) return;
+    if (!this.active || this.done || this.preview === "off") return;
     this.lastFlush = Date.now();
     this.chain = this.chain
       .then(async () => {
-        if (this.fallback) return;
-        const card = this.view();
+        if (this.done || this.preview === "off") return;
+        const plain = this.preview === "plain";
+        const answer = answerText(this.text, this.literal, true);
+        const text = plain ? answer : cardMarkdown(answer);
+        const card = this.view(fitsCard(text) ? text : "正在整理长回复…", plain);
         if (!this.cardId) {
-          if (this.done) return;
           this.cardId = await this.bot.sendCard(this.chat, card);
           this.saveCard?.(this.cardId);
         } else await this.bot.updateCard(this.cardId, card);
       })
-      .catch(() => {
-        if (!this.cardId || this.done) this.fallback = true;
+      .catch((error) => {
+        // 已发送的卡片可继续显示进度。创建结果不明时避免再创建一张。
+        this.preview = this.cardId ? "plain" : "off";
+        cardError("进度更新", error);
       });
+  }
+  private async finalizeCard(result: string) {
+    if (!this.cardId) return false;
+    const md = cardMarkdown(result);
+    for (const plain of [false, true]) {
+      const text = plain ? result : md;
+      if (!fitsCard(text)) continue;
+      try {
+        await this.bot.updateCard(this.cardId, this.view(text, plain));
+        return true;
+      } catch (error) {
+        cardError(plain ? "纯文本更新" : "正文更新", error);
+      }
+    }
+    // 正文只能另发时，先清掉旧卡上的局部答案、进行中和停止按钮。
+    await this.bot
+      .updateCard(this.cardId, this.view("完整回复见下方文字。", true))
+      .catch((error) => cardError("状态更新", error));
+    return false;
   }
   async finish(error?: string, answer?: string) {
     if (this.done) return;
@@ -149,9 +178,9 @@ export class Output {
       if (!this.active) return;
       const result =
         this.lastError || answerText(this.text, this.literal) || (this.stopped ? "已停止。" : "已处理。");
-      this.flush();
+      // 等在途进度请求退出，即使进度更新失败也要单独收尾。
       await this.chain;
-      if (!this.cardId || this.fallback || Buffer.byteLength(result) > 23000) {
+      if (!(await this.finalizeCard(result))) {
         const chars = Array.from(result);
         for (let i = 0; i < chars.length; i += 4000)
           await this.bot.sendText(this.chat, chars.slice(i, i + 4000).join(""));

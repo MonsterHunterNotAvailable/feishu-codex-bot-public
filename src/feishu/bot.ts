@@ -75,8 +75,12 @@ export class Bot {
     return (await this.channel.send(chatId, { card })).messageId;
   }
 
-  updateCard(messageId: string, card: object): Promise<void> {
-    return this.channel.updateCard(messageId, card);
+  async updateCard(messageId: string, card: object): Promise<void> {
+    const r = await this.channel.rawClient.im.v1.message.patch({
+      path: { message_id: messageId },
+      data: { content: JSON.stringify(card) },
+    });
+    if (r.code !== 0) throw Object.assign(new Error("更新卡片失败"), { code: r.code });
   }
 
   async sendText(chatId: string, text: string): Promise<string> {
@@ -216,6 +220,7 @@ export type CardView = {
   state: "running" | "done" | "failed" | "cancelled";
   stopping: boolean;
   text: string;
+  plain?: boolean;
   step: string;
   footer: string;
   runId: string;
@@ -223,12 +228,11 @@ export type CardView = {
 
 const STATE_LABEL = { running: "进行中", done: "完成", failed: "失败", cancelled: "已停止" };
 const STATE_COLOR = { running: "blue", done: "green", failed: "red", cancelled: "grey" };
-// 一张卡片最大 30KB；中文一个字 3 字节，正文只保留最后这么多字
-const MAX_TEXT = 8000;
-
 export function renderCard(v: CardView): object {
-  const text = v.text.length > MAX_TEXT ? "…（前面省略）\n" + v.text.slice(-MAX_TEXT) : v.text;
-  const elements: object[] = [{ tag: "markdown", content: text || "…" }];
+  const content = v.text || "…";
+  const elements: object[] = [
+    v.plain ? { tag: "div", text: { tag: "plain_text", content } } : { tag: "markdown", content },
+  ];
   const live = v.state === "running";
 
   const note = live ? (v.stopping ? "正在停止…" : v.step) : v.footer;
