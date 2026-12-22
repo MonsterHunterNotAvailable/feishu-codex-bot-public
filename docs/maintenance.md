@@ -24,6 +24,7 @@ npm run check
 | 现象 | 先核对 | 回归范围 |
 | --- | --- | --- |
 | 已发单却没有接单消息 | 单号、角色、剩余槽、通知是否送达、应用连接 | core、integration |
+| 回复接单消息没有接着做 | 所有者私聊、应用、原消息 ID、送达回执和原单状态 | replies、sessions |
 | 卡片或确认点了没反应 | 当前应用、私聊操作者、卡片版本、表单字段、回执顺序 | integration |
 | 定时期间挡住其他工作 | sleeping 是否占槽，timer.next 是否已过，时区 | core |
 | 一直在审查 | 候选提交、上次审查点、问题 key、证据和严重度 | workflow |
@@ -31,6 +32,8 @@ npm run check
 | 回复结束仍显示输入中 | 原消息的临时表情清理，停止与异常路径 | integration |
 
 会话复用、循环停止、重启后找回结果、清空对话与归档的回归用例见 `test/sessions.test.ts`。归档暂时失败时保留绑定，至少一分钟后重试，只重试归档。排查时先看原任务状态和线程、轮次的绑定，避免重新执行已有结果的操作。
+
+内置任务板从 1.2.0 起用 `Store.linkReply` 把应用、所有者和飞书消息 ID 关联到单号。运行中的补充保存在原任务的 `pendingNote`。用 `test/replies.test.ts` 验证 SDK 的 `parent_id`、并行任务、重复投递、重启和审批。外部任务板继续由 `TeamBridge.receive` 处理回复。
 
 测试可单独执行，如 `node --import tsx --test test/workflow.test.ts`。`npm test` 只创建临时工作目录和模拟消息。对真实模型做可选验证用 `npm run smoke`，它会发送合成请求，不发送飞书消息。
 

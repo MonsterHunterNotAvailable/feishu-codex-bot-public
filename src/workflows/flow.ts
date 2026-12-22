@@ -1,6 +1,6 @@
 import { check, type Team } from "../config.ts";
 import { Store, stageText, terminal, type Approval, type Task, type NewTask } from "../tasks/store.ts";
-import { roleOf, type Finding, type Result } from "./policy.ts";
+import { acceptsRunningNote, roleOf, type Finding, type Result } from "./policy.ts";
 import * as git from "./git.ts";
 export type Actor = {
   app: string;
@@ -88,11 +88,12 @@ export class Flow {
     for (const key of new Set(issues.map((x) => x.key)))
       counts[key] = (Object.hasOwn(counts, key) ? counts[key] : 0) + 1;
     const detail = issues.map((x) => x.key + " · " + x.message).join("\n");
-    t = { ...t, ...patch, feedback: detail, issues: counts };
+    const feedback = t.pendingNote ? [t.feedback, detail, t.pendingNote].filter(Boolean).join("\n") : detail;
+    t = { ...t, ...patch, feedback, pendingNote: undefined, issues: counts };
     if (issues.some((x) => counts[x.key] >= 3)) return this.ask(t, "retry", detail, this.team.roles[0].id);
     return this.db.save({ ...t, ...next }, detail);
   }
-  private review(t: Task, findings: Finding[]) {
+  private reviewIssues(t: Task, findings: Finding[]) {
     const blocks: { key: string; message: string }[] = [];
     for (const f of findings) {
       if (!f.evidence?.trim() || !f.key?.trim() || !f.description?.trim()) continue;
@@ -103,9 +104,8 @@ export class Flow {
         this.db.notify(child, `从 T-${t.id} 单独跟进 ${f.severity}，不阻塞合并。`);
       }
     }
-    const patch = { role: t.origin, reviewed: t.candidate };
-    if (blocks.length) return this.failure(t, blocks, { ...patch, stage: "develop" });
-    return this.afterReview({ ...t, ...patch });
+    if (blocks.length)
+      return this.failure(t, blocks, { role: t.origin, reviewed: t.candidate, stage: "develop" });
   }
   private afterReview(t: Task) {
     if (!roleOf(this.team, t.origin).git?.merge)
@@ -146,6 +146,19 @@ export class Flow {
   result(t: Task, r: Result) {
     return this.db.atomic(() => {
       check(this.db.get(t.id).version === t.version && t.state === "running", "本次结果已过期。");
+      if (t.stage === "review" && r.outcome === "done") {
+        const blocked = this.reviewIssues(t, r.findings ?? []);
+        if (blocked) return blocked;
+      }
+      if (t.pendingNote && r.outcome !== "problem") {
+        const feedback = [t.feedback, r.summary, r.artifact, "用户补充\n" + t.pendingNote]
+          .filter(Boolean)
+          .join("\n");
+        return this.db.save(
+          { ...t, ...next, feedback, pendingNote: undefined },
+          "本轮已完成，接着处理新要求。",
+        );
+      }
       if (
         t.stage === "work" &&
         (r.outcome === "done" || r.outcome === "handoff") &&
@@ -213,7 +226,7 @@ export class Flow {
           );
         }
         case "review":
-          return this.review(t, r.findings ?? []);
+          return this.afterReview({ ...t, role: t.origin, reviewed: t.candidate });
         case "package": {
           check(r.artifact?.trim() && git.head(t) === t.candidate, "产物或版本核验未通过。");
           const operator = roleOf(this.team, t.origin).git?.operator;
@@ -239,7 +252,7 @@ export class Flow {
   }
   pause(t: Task, reason: string) {
     const paused = this.db.save({ ...t, state: "paused", prompt: undefined }, reason);
-    this.db.notify(t, "已暂停\n" + reason);
+    this.db.notify(t, "已暂停\n" + reason + "\n核对后，直接回复这条消息补充说明。");
     return paused;
   }
   decide(actor: Actor, answer: "yes" | "no", id?: number) {
@@ -273,16 +286,30 @@ export class Flow {
   }
   note(id: number, text: string) {
     const t = this.db.get(id);
+    check(!terminal(t), `T-${id} 已结束，不能再补充。`);
     check(t.state !== "bundled", "请在合包主单 T-" + t.bundledInto + " 补充。");
-    check(!terminal(t) && t.state !== "running" && text.trim(), "请先停止正在执行的任务，再补充原单。");
-    const patch = { ...next, feedback: text, approval: undefined, due: undefined };
+    check(text.trim(), "请写下要补充的要求。");
+    const pendingNote = [t.pendingNote, text.trim()].filter(Boolean).join("\n");
+    if (t.state === "running") {
+      check(acceptsRunningNote(t), `正在${stageText[t.stage]}，本次操作无法中途修改。`);
+      return this.db.save({ ...t, pendingNote }, "已补充要求，本轮结束后接着做。");
+    }
+    const feedback = [t.feedback, pendingNote].filter(Boolean).join("\n");
+    if (t.prompt?.kind === "retry")
+      return this.db.save({ ...t, feedback }, "已补充要求，仍需回复原确认消息才能继续。");
+    const patch = { ...next, feedback, pendingNote: undefined, approval: undefined, due: undefined };
+    if (t.stage === "merge")
+      return this.db.save(
+        { ...t, ...patch, stage: "develop", role: t.origin },
+        "已补充要求，合并前会重新核对。",
+      );
     if (t.stage === "operate") {
       return this.db.save(
         { ...t, ...patch, stage: "work", actionPlan: undefined },
-        "要求已变化。请重新拟定运维方案并核对。",
+        "已补充要求，我会重新核对运维方案。",
       );
     }
-    if (t.stage === "package") return this.packageQuestion({ ...t, ...patch }, text);
+    if (t.stage === "package") return this.packageQuestion({ ...t, ...patch }, feedback);
     return this.db.save({ ...t, ...patch }, "已补充要求，继续处理。");
   }
 }

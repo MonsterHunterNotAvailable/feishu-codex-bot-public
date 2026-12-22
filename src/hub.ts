@@ -2,7 +2,7 @@ import type { NormalizedMessage, CardActionEvent } from "@larksuiteoapi/node-sdk
 import { createHash } from "node:crypto";
 import { check, friendly, workdir, type Team } from "./config.ts";
 import { Flow } from "./workflows/flow.ts";
-import { decision } from "./workflows/policy.ts";
+import { decision, replyHint } from "./workflows/policy.ts";
 import { Scheduler, executor, type Execute } from "./scheduler/index.ts";
 import { addTimer, localTime } from "./scheduler/timers.ts";
 import { Panels, type Bound, type Context, type PanelAction } from "./cards/controller.ts";
@@ -138,6 +138,17 @@ export class Hub {
       if (!group && isOwner) {
         if (text.startsWith("/") || text === "模型设置") return await this.command(ctx, text, m.messageId);
         const answer = this.bridge ? undefined : decision(text);
+        const target =
+          !this.bridge && m.chatType === "p2p" && m.replyToMessageId && text && !m.resources?.length
+            ? this.db.replyTask({ app: id, owner, message: m.replyToMessageId })
+            : undefined;
+        if (target) {
+          const question =
+            target.prompt?.kind === "question" && target.prompt.receipt?.message === m.replyToMessageId;
+          const resume = text === "继续" && !target.prompt && !target.approval;
+          if (!answer || resume || (question && answer === "yes"))
+            return await this.addNote(ctx, target.id, text);
+        }
         if (answer) {
           const at = Number(m.createTime);
           const t = this.flow.decide(
@@ -157,11 +168,24 @@ export class Hub {
             return;
           }
         }
+        if (target) {
+          await bot.sendText(m.chatId, `T-${target.id} · 如需确认或取消，请回复对应的确认消息。`);
+          return;
+        }
       }
       if (text || m.resources?.length) await this.chats.message(ctx.role, m, isOwner, judge);
     } catch (e) {
       if (!judge) await bot.sendText(m.chatId, friendly(e));
     }
+  }
+  private async taskReply(ctx: Context, id: number, body: string) {
+    const message = await ctx.bot.sendText(ctx.chat, `T-${id} ${body}`);
+    this.db.linkReply(id, { app: ctx.app.id, owner: ctx.owner, message });
+    this.scheduler.kick();
+  }
+  private async addNote(ctx: Context, id: number, text: string) {
+    const task = this.flow.note(id, text);
+    await this.taskReply(ctx, id, task.note);
   }
   private async command(ctx: Context, text: string, message: string) {
     const { bot, role, chat } = ctx;
@@ -211,13 +235,12 @@ export class Hub {
       check(target, op === "ops" ? "请先指定运维角色。" : "用法　/task 角色ID 需求");
       const { text, mode } = sessionArg(op === "ops" ? args : rest, false);
       const t = this.flow.assign(target, text, undefined, { assignedBy: role.id, session: mode });
-      await reply(`T-${t.id} 已派给 ${t.role}。`);
-      this.scheduler.kick();
-      return;
+      return this.taskReply(ctx, t.id, `已派给 ${t.role}。\n${replyHint}`);
     }
-    if (op === "note" || (op === "cancel" && args)) {
+    if (op === "note") return this.addNote(ctx, taskId(first), rest);
+    if (op === "cancel" && args) {
       const id = taskId(first);
-      const task = op === "note" ? this.flow.note(id, rest) : this.scheduler.cancel(id);
+      const task = this.scheduler.cancel(id);
       await reply(`T-${id} · ${task.note}`);
       this.scheduler.kick();
       return;

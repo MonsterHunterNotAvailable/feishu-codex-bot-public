@@ -4,13 +4,22 @@ import { workSession, archiveFinished } from "../codex/sessions.ts";
 import { runJob } from "../codex/turn.ts";
 import type { Rpc } from "../codex/rpc.ts";
 import { turnSettings } from "../codex/settings.ts";
-import { stageText, terminal, type Task } from "../tasks/store.ts";
+import { stageText, terminal, type Receipt, type Task } from "../tasks/store.ts";
 import { Flow } from "../workflows/flow.ts";
-import { policyFor, promptText, resultOf, resultSchema, roleOf, type Result } from "../workflows/policy.ts";
+import {
+  acceptsRunningNote,
+  policyFor,
+  promptText,
+  replyHint,
+  resultOf,
+  resultSchema,
+  roleOf,
+  type Result,
+} from "../workflows/policy.ts";
 import { steps } from "../feishu/output.ts";
 import { wakeTimers } from "./timers.ts";
 
-export type Receipt = { message: string; app: string; owner: string };
+export type { Receipt } from "../tasks/store.ts";
 export type Deliver = (role: string, body: string, key: string) => Promise<Receipt>;
 export type Execute = (
   task: Task,
@@ -118,7 +127,10 @@ export class Scheduler {
           { ...t, state: "running", attempt: randomUUID() },
           `${role.name} 已接单，开始${stageText[t.stage]}。`,
         );
-        if (!t.quiet) this.db.notify(task, task.note + "\n" + task.title.slice(0, 180));
+        if (!t.quiet) {
+          const hint = acceptsRunningNote(t) ? "\n" + replyHint : "";
+          this.db.notify(task, task.note + "\n" + task.title.slice(0, 180) + hint);
+        }
         return task;
       });
       load.set(role.id, busy + 1);
@@ -147,9 +159,14 @@ export class Scheduler {
     const controller = new AbortController();
     const run = Promise.resolve()
       .then(async () => {
-        let current = t;
+        // Replies can update the task while the model runs. Preserve them in progress and result writes.
+        const live = () => {
+          const value = this.db.get(t.id);
+          check(value.state === "running" && value.attempt === t.attempt, "本轮任务已结束。");
+          return value;
+        };
         try {
-          current = this.flow.prepare(current);
+          const current = this.flow.prepare(live());
           if (current.stage === "merge") {
             this.flow.merge(current);
             return;
@@ -159,17 +176,18 @@ export class Scheduler {
             current,
             controller.signal,
             (thread, turn) => {
-              if (!controller.signal.aborted) current = this.db.save({ ...current, thread, turn });
+              if (!controller.signal.aborted) this.db.save({ ...live(), thread, turn });
             },
             (step) => {
               if (controller.signal.aborted || this.db.now() - lastProgress < 5000) return;
-              const label = stageText[current.stage] + " · " + step;
-              if (current.note === label) return;
+              const task = live();
+              const label = stageText[task.stage] + " · " + step;
+              if (task.note === label) return;
               lastProgress = this.db.now();
-              current = this.db.save({ ...current, note: label });
+              this.db.save({ ...task, note: label });
             },
           );
-          if (!controller.signal.aborted) this.flow.result(current, result);
+          if (!controller.signal.aborted) this.flow.result(live(), result);
         } catch (e) {
           const latest = this.db.get(t.id);
           if (!controller.signal.aborted && latest.state === "running" && latest.attempt === t.attempt)
@@ -205,7 +223,8 @@ export class Scheduler {
     for (const n of this.db.notices()) {
       const group = n.role + ":" + n.task;
       if (failed.has(group)) continue;
-      if (await this.send(n.role, n.body, "notice-" + n.id)) this.db.sent(n.id);
+      const receipt = await this.send(n.role, n.body, "notice-" + n.id);
+      if (receipt) this.db.sent(n, receipt);
       else failed.add(group);
     }
     // 每个应用私聊同一时刻只有一个可直接回答的请求。
@@ -223,10 +242,14 @@ export class Scheduler {
       waiting.add(app);
       const receipt = await this.send(role, promptText(t, t.prompt), `approval-${t.id}-${t.version}`);
       if (!receipt || this.db.get(t.id).version !== t.version) continue;
-      this.db.save(
-        { ...t, prompt: { ...t.prompt, receipt: { ...receipt, at: this.db.now() } }, state: "waiting" },
-        "已私聊送达，等你回复。",
-      );
+      const prompt = t.prompt;
+      this.db.atomic(() => {
+        if (prompt.kind === "question") this.db.linkReply(t.id, receipt);
+        this.db.save(
+          { ...t, prompt: { ...prompt, receipt: { ...receipt, at: this.db.now() } }, state: "waiting" },
+          "已私聊送达，等你回复。",
+        );
+      });
     }
   }
 }

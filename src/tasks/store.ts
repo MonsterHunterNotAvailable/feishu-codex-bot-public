@@ -13,11 +13,13 @@ export type State =
   | "done"
   | "cancelled";
 export type Stage = "work" | "develop" | "review" | "merge" | "package" | "operate";
+export type Receipt = { app: string; owner: string; message: string };
+const replyKey = ({ app, owner, message }: Receipt) => "task-reply:" + JSON.stringify([app, owner, message]);
 export type Approval = {
   kind: "retry" | "package" | "operate" | "question";
   role: string;
   summary: string;
-  receipt?: { message: string; owner: string; app: string; at: number };
+  receipt?: Receipt & { at: number };
 };
 export type Task = {
   id: number;
@@ -50,6 +52,7 @@ export type Task = {
   turn?: string;
   attempt?: string;
   feedback?: string;
+  pendingNote?: string;
   artifact?: string;
   actionPlan?: string;
   quiet?: boolean;
@@ -212,8 +215,19 @@ export class Store {
   notices() {
     return this.db.prepare("SELECT * FROM notice ORDER BY id").all() as unknown as Notice[];
   }
-  sent(id: number) {
-    this.db.prepare("DELETE FROM notice WHERE id=?").run(id);
+  // Only index receipts returned by Feishu. Never infer a task from quoted text or the selected role.
+  linkReply(id: number, receipt: Receipt) {
+    if (receipt.message) this.write(replyKey(receipt), id);
+  }
+  replyTask(receipt: Receipt) {
+    const id = this.read<number | undefined>(replyKey(receipt), undefined);
+    return id ? this.get(id) : undefined;
+  }
+  sent(n: Notice, receipt: Receipt) {
+    this.atomic(() => {
+      if (!terminal(this.get(n.task))) this.linkReply(n.task, receipt);
+      this.db.prepare("DELETE FROM notice WHERE id=?").run(n.id);
+    });
   }
   timers(): Timer[] {
     return this.db

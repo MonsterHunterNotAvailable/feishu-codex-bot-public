@@ -12,7 +12,7 @@ export class FakeBot implements Port {
   typed = new Set<string>();
   cards = new Map<string, any>();
   pins = new Set<string>();
-  messages: { chat: string; text: string }[] = [];
+  messages: { id: string; chat: string; text: string }[] = [];
   files: string[] = [];
   updates = 0;
   async sendCard(chat: string, card: object) {
@@ -31,8 +31,9 @@ export class FakeBot implements Port {
     this.pins.delete(id);
   }
   async sendText(chat: string, text: string) {
-    this.messages.push({ chat, text });
-    return "message" + this.messages.length;
+    const id = "message" + (this.messages.length + 1);
+    this.messages.push({ id, chat, text });
+    return id;
   }
   async notify(owner: string, text: string) {
     return this.sendText(owner, text);

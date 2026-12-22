@@ -109,6 +109,28 @@ test("次要问题独立跟进，同单同问题只开一次，跟进单不递�
   });
   assert.equal(db.list("all").length, 2);
 });
+test("审查中收到补充，已证实的问题和用户要求都交给开发角色", (t) => {
+  const { db, flow } = fixture(t);
+  const review = db.create({
+    title: "补充验收",
+    origin: "role0",
+    role: "role1",
+    stage: "review",
+    state: "running",
+    candidate: "test",
+  });
+  const updated = flow.note(review.id, "同时验证导出");
+  const task = flow.result(updated, {
+    outcome: "done",
+    summary: "存在缺陷",
+    findings: [finding("P1", "broken"), finding("P2", "minor")],
+  });
+  assert.equal(task.role, "role0");
+  assert.equal(task.stage, "develop");
+  assert.match(task.feedback!, /broken[\s\S]*同时验证导出/);
+  assert.equal(task.pendingNote, undefined);
+  assert.equal(db.get(2).parent, task.id);
+});
 test("已审候选改变时不得合并", async (t) => {
   const team = makeTeam(1);
   team.roles[0].workspace = "project";

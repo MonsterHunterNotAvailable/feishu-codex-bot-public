@@ -100,6 +100,8 @@ export function decision(text: string) {
   )
     return "yes";
 }
+export const replyHint = "有新要求，直接回复这条消息就行。";
+export const acceptsRunningNote = (t: Task) => ["work", "develop", "review"].includes(t.stage);
 export function promptText(t: Task, p: Approval) {
   const subject = {
     retry: "同一问题已尝试三轮，继续处理吗？",
@@ -107,5 +109,5 @@ export function promptText(t: Task, p: Approval) {
     package: "是否出包？",
     question: "请补充任务信息",
   }[p.kind];
-  return `T-${t.id} · ${subject}\n${p.summary}\n${p.kind === "question" ? "发送 /note T-" + t.id + " 你的补充" : "在本私聊回复「确认」或 OK 继续"}，回复「取消」结束。`;
+  return `T-${t.id} · ${subject}\n${p.summary}\n${p.kind === "question" ? "直接回复这条消息补充信息" : "在本私聊回复「确认」或 OK 继续"}，回复「取消」结束。`;
 }

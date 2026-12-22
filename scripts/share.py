@@ -21,7 +21,7 @@ src/feishu/markdown.ts src/feishu/output.ts
 src/scheduler/index.ts src/scheduler/timers.ts src/tasks/store.ts
 src/workflows/policy.ts src/workflows/flow.ts src/workflows/git.ts
 test/helpers.ts test/channel.ts test/integration.test.ts test/core.test.ts test/workflow.test.ts
-test/compat.test.ts test/sessions.test.ts
+test/compat.test.ts test/sessions.test.ts test/replies.test.ts
 """.split()
 RULES = {
     "本机路径": r"/(?:Users|home|private/var/folders)/[\w.-]+/|[a-zA-Z]:\\Users\\",
