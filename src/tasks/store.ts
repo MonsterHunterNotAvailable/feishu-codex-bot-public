@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { check } from "../config.ts";
+import { check, type Sessions } from "../config.ts";
 
 export type State =
   | "queued"
@@ -36,6 +36,7 @@ export type Task = {
   bundledInto?: number;
   due?: number;
   schedule?: string;
+  session?: Sessions["task"] | Sessions["timer"];
   workspace?: string;
   repo?: string;
   branch?: string;
@@ -58,6 +59,7 @@ export type NewTask = Pick<Task, "title" | "role"> &
   Partial<Omit<Task, "id" | "version" | "title" | "role" | "created" | "updated">>;
 export type Notice = { id: number; role: string; body: string; task: number };
 export type Timer = {
+  session?: Sessions["timer"];
   id: number;
   role: string;
   prompt: string;

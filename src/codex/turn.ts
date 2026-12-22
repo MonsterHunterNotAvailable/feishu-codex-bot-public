@@ -1,3 +1,4 @@
+import type { workSession } from "./sessions.ts";
 import type { Notification, Rpc } from "./rpc.ts";
 import { check, UserError, type Role } from "../config.ts";
 
@@ -33,6 +34,7 @@ export type Job = {
   settings?: object;
   schema?: object;
   ephemeral?: boolean;
+  session?: ReturnType<typeof workSession>;
   withoutEnvironment?: boolean;
   thread?: string;
   turn?: string;
@@ -43,14 +45,25 @@ export type Job = {
 
 // 新任务先落线程号再启动。进程恢复时只订阅原轮次，绝不自动重放操作。
 export async function runJob(rpc: Rpc, job: Job): Promise<string> {
+  if (job.session && job.thread) check(job.turn, "原轮次状态未知，已暂停，未重复执行。");
   const opts = options(job.role, job.cwd);
   const { thread } = job.thread
     ? await rpc.request("thread/resume", { threadId: job.thread, excludeTurns: false, ...opts })
-    : await rpc.request("thread/start", {
-        ...opts,
-        ephemeral: !!job.ephemeral,
-        ...(job.withoutEnvironment ? { environments: [] } : {}),
-      });
+    : job.session
+      ? await job.session.open(rpc, opts)
+      : await rpc.request("thread/start", {
+          ...opts,
+          ephemeral: !!job.ephemeral,
+          ...(job.withoutEnvironment ? { environments: [] } : {}),
+        });
+  try {
+    return await runTurn(rpc, job, thread);
+  } finally {
+    if (job.ephemeral || job.session)
+      await rpc.request("thread/unsubscribe", { threadId: thread.id }).catch(() => {});
+  }
+}
+async function runTurn(rpc: Rpc, job: Job, thread: any) {
   const threadId = thread.id;
   const prior = job.thread ? thread.turns?.findLast((t: any) => !job.turn || t.id === job.turn) : undefined;
   if (job.thread) {
@@ -111,7 +124,6 @@ export async function runJob(rpc: Rpc, job: Job): Promise<string> {
   } finally {
     unsubscribe();
     job.signal?.removeEventListener("abort", abort);
-    if (job.ephemeral) await rpc.request("thread/unsubscribe", { threadId }).catch(() => {});
   }
 }
 export const objectSchema = (properties: Record<string, object>) => ({

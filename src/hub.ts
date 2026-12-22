@@ -7,6 +7,7 @@ import { Scheduler, executor, type Execute } from "./scheduler/index.ts";
 import { addTimer, localTime } from "./scheduler/timers.ts";
 import { Panels, type Bound, type Context, type PanelAction } from "./cards/controller.ts";
 import type { Rpc } from "./codex/rpc.ts";
+import { sessionArg } from "./codex/sessions.ts";
 import { Chats, type ChatBridge } from "./codex/chat.ts";
 import { apply, catalog, snapshot } from "./codex/settings.ts";
 import { propose } from "./codex/roles.ts";
@@ -69,6 +70,7 @@ export class Hub {
         const message = await b.bot.notify(b.owner, body, uuid);
         return { app: r.app, owner: b.owner, message };
       },
+      rpc,
     );
     this.chats = new Chats(
       home,
@@ -207,7 +209,8 @@ export class Hub {
     if (op === "task" || op === "ops") {
       const target = op === "ops" ? this.team.roles.find((r) => r.operations)?.id : first;
       check(target, op === "ops" ? "请先指定运维角色。" : "用法　/task 角色ID 需求");
-      const t = this.flow.assign(target, op === "ops" ? args : rest, undefined, { assignedBy: role.id });
+      const { text, mode } = sessionArg(op === "ops" ? args : rest, false);
+      const t = this.flow.assign(target, text, undefined, { assignedBy: role.id, session: mode });
       await reply(`T-${t.id} 已派给 ${t.role}。`);
       this.scheduler.kick();
       return;
@@ -224,9 +227,18 @@ export class Hub {
         op === "daily" || (op === "watch" && first.includes(":"))
           ? { at: first }
           : { everyMinutes: Number(first) };
-      const timer = addTimer(this.db, role.id, rest, time, this.team.timezone, op === "watch");
+      const { text, mode } = sessionArg(rest, true);
+      const timer = addTimer(
+        this.db,
+        role.id,
+        text,
+        { ...time, session: mode },
+        this.team.timezone,
+        op === "watch",
+      );
+      const modeText = (timer.session ?? role.sessions?.timer) === "persistent" ? "跨期接续" : "每期独立";
       return reply(
-        `循环 #${timer.id} 已设置，${role.name} 下次执行时间 ${localTime(timer.next, this.team.timezone)}。`,
+        `循环 #${timer.id} 已设置（${modeText}），${role.name} 下次执行时间 ${localTime(timer.next, this.team.timezone)}。`,
       );
     }
     if (op === "timers" && ["stop", "停止"].includes(first)) {

@@ -6,6 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { root, loadTeam, configPath, type Team, check, friendly } from "../src/config.ts";
 import { connectServer, serverOptions } from "../src/codex/rpc.ts";
 import { catalog, limits } from "../src/codex/settings.ts";
+import { workSession, archiveFinished } from "../src/codex/sessions.ts";
+import { Store } from "../src/tasks/store.ts";
 import { runJob } from "../src/codex/turn.ts";
 import { propose } from "../src/codex/roles.ts";
 import { resultOf, resultSchema } from "../src/workflows/policy.ts";
@@ -69,7 +71,27 @@ try {
       schema: resultSchema,
     });
     check(resultOf(reply).summary === proof, "结构化回复核验失败。");
-    console.log("独立任务验证通过。没有连接飞书。");
+    console.log("独立任务验证通过。");
+    stage = "同一个任务的第二轮";
+    const db = new Store(temp);
+    const role = { id: "sample", name: "接续验证", app: "test", instructions: "只回答问题，不调用工具。" };
+    const work = { ticket: "T-1", stage: "work", label: "接续验证" };
+    const token = randomBytes(6).toString("hex");
+    const next = (text: string) =>
+      runJob(rpc, { cwd: temp, role, text, session: workSession(db, role, work) });
+    try {
+      await next("记住随机码 " + token + "，只回复 OK。");
+      check((await next("只回复上轮的随机码。")).trim() === token, "任务上下文未接续。");
+      console.log("同单接续验证通过。");
+    } finally {
+      try {
+        await archiveFinished(db, rpc, () => true);
+        check(!db.values("session:").length, "验证线程归档失败。");
+      } finally {
+        db.close();
+      }
+    }
+    console.log("结单归档验证通过。没有连接飞书。");
   } finally {
     rpc.close();
   }

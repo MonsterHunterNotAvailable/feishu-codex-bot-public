@@ -12,7 +12,7 @@ export function localTime(ms: number, zone?: string) {
     hourCycle: "h23",
   }).format(ms);
 }
-type Pattern = Pick<Timer, "at" | "everyMinutes">;
+type Pattern = Pick<Timer, "at" | "everyMinutes" | "session">;
 export function nextTime(p: Pattern, now: number, timezone?: string) {
   check((p.at === undefined) !== (p.everyMinutes === undefined), "请选择每日时刻或间隔分钟。");
   if (p.everyMinutes !== undefined) {
@@ -56,6 +56,8 @@ export function addTimer(
         x.at === p.at &&
         x.everyMinutes === p.everyMinutes,
     );
+  if (existing && p.session && existing.session !== p.session)
+    return db.setTimer({ ...existing, session: p.session });
   return existing ?? db.setTimer({ role, prompt, ...p, quiet, next: nextTime(p, db.now(), timezone) });
 }
 export function wakeTimers(db: Store, timezone?: string) {
@@ -69,7 +71,14 @@ export function wakeTimers(db: Store, timezone?: string) {
         const date = localTime(db.now(), timezone).split(" ")[0];
         const yesterday = new Date(Date.parse(date + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
         const title = t.prompt.replaceAll("{today}", date).replaceAll("{yesterday}", yesterday);
-        db.create({ title, role: t.role, schedule, quiet: t.quiet, note: "定时任务已到点" });
+        db.create({
+          title,
+          role: t.role,
+          schedule,
+          session: t.session,
+          quiet: t.quiet,
+          note: "定时任务已到点",
+        });
       }
       db.setTimer({ ...t, next: nextTime(t, db.now(), timezone) });
     });

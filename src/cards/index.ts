@@ -1,5 +1,6 @@
 import { effective, type Catalog, type Snapshot } from "../codex/settings.ts";
 import type { Role, Proposal } from "../config.ts";
+import { sessionText } from "../codex/sessions.ts";
 import { localTime } from "../scheduler/timers.ts";
 import { stageText, stateText, type Store, type Task } from "../tasks/store.ts";
 
@@ -150,7 +151,7 @@ const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…
 export function roleCard(roles: Role[], role: Role, rev = 0, page = 0) {
   const local = roles.filter((r) => r.app === role.app);
   return card("团队 · " + roles.length + " 个角色", [
-    md(`当前为 **${role.name}**。切换后保留每个角色的对话。`),
+    md(`当前为 **${role.name}**。切换角色后各自独立对话。`),
     ...local
       .slice(page * 6, page * 6 + 6)
       .flatMap((r) => [
@@ -164,7 +165,7 @@ export function roleCard(roles: Role[], role: Role, rev = 0, page = 0) {
             r.id === role.id ? "primary" : "default",
           ),
         ),
-        md(short(r.instructions, 140)),
+        md(short(r.instructions, 140) + "\n" + sessionText(r)),
       ]),
     ...paging(local.length, page, 6, "roles", rev),
     ...(local.length !== roles.length ? [md("其他应用的角色可通过 /task 派单。")] : []),
@@ -201,7 +202,7 @@ export function proposalCard(draft: Proposal[], rev = 0, page = 0) {
         .flatMap((r) => [
           hr,
           md(
-            `**${r.name} · ${r.id}**\n${short(r.instructions, 900)}\n可派给　${r.delegates?.join("、") || "无"}`,
+            `**${r.name} · ${r.id}**\n${sessionText(r)}\n${short(r.instructions, 900)}\n可派给　${r.delegates?.join("、") || "无"}`,
           ),
         ]),
       ...paging(draft.length, page, 4, "draft", rev),

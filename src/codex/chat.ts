@@ -76,7 +76,26 @@ export class Chats {
       }
   }
   private save(chat: Chat) {
-    this.db.write(key(chat.saved), chat.saved);
+    if (chat.role.sessions?.chat !== "ephemeral" && this.byKey.get(key(chat.saved)) === chat)
+      this.db.write(key(chat.saved), chat.saved);
+  }
+  private async detach(chat: Chat, archive: boolean) {
+    const id = key(chat.saved);
+    if (this.byKey.get(id) !== chat) return;
+    this.byKey.delete(id);
+    this.db.remove(id);
+    const threadId = chat.saved.thread;
+    if (!threadId) return;
+    this.byThread.delete(threadId);
+    if (archive) {
+      try {
+        await this.rpc.request("thread/archive", { threadId });
+        return;
+      } catch {
+        console.warn("已解除聊天绑定，原会话尚未归档。");
+      }
+    }
+    await this.rpc.request("thread/unsubscribe", { threadId }).catch(() => {});
   }
   private register(s: Saved, role: Role) {
     const bot = this.bots.get(s.app)!;
@@ -109,6 +128,10 @@ export class Chats {
       const role = this.team.roles.find((x) => x.id === s.role && x.app === s.app);
       if (!role || !s.thread || !this.bots.has(s.app)) continue;
       const chat = this.register(s, role);
+      if (role.sessions?.chat === "ephemeral" && !s.active) {
+        await this.detach(chat, true);
+        continue;
+      }
       if (!s.active && !loaded.has(s.thread)) continue;
       try {
         const thread = await this.resume(chat);
@@ -304,11 +327,17 @@ export class Chats {
           title: stringField,
         }),
       );
-    const r = await this.rpc.request("thread/start", { ...this.config(chat), dynamicTools: tools });
+    const ephemeral = chat.role.sessions?.chat === "ephemeral";
+    const r = await this.rpc.request("thread/start", {
+      ...this.config(chat),
+      dynamicTools: tools,
+      ephemeral,
+    });
     s.thread = r.thread.id;
     chat.ready = true;
     this.byThread.set(r.thread.id, chat);
     this.save(chat);
+    if (ephemeral) return;
     await this.rpc
       .request("thread/name/set", {
         threadId: s.thread,
@@ -406,6 +435,7 @@ export class Chats {
     chat.live = undefined;
     Object.assign(chat.saved, { active: false, visible: false, turn: undefined, card: undefined });
     this.save(chat);
+    if (chat.role.sessions?.chat === "ephemeral") void this.detach(chat, false);
     await l.out.finish(error, answer).catch(() => console.warn("聊天交付失败。"));
     if (l.queued && !l.stopping) void this.message(chat.role, l.queued, false, true);
   }
@@ -421,14 +451,7 @@ export class Chats {
       await chat.chain;
       await this.close(chat, l);
     }
-    if (chat && clear) {
-      if (chat.saved.thread) {
-        this.byThread.delete(chat.saved.thread);
-        await this.rpc.request("thread/unsubscribe", { threadId: chat.saved.thread }).catch(() => {});
-      }
-      this.byKey.delete(key(chat.saved));
-      this.db.remove(key(chat.saved));
-    }
+    if (chat && clear) await this.detach(chat, true);
     return clear
       ? "已清空当前角色的对话，下一条消息会使用新上下文。"
       : l

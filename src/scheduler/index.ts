@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { friendly, workdir, check } from "../config.ts";
+import { workSession, archiveFinished } from "../codex/sessions.ts";
 import { runJob } from "../codex/turn.ts";
 import type { Rpc } from "../codex/rpc.ts";
 import { turnSettings } from "../codex/settings.ts";
@@ -22,7 +23,16 @@ export function executor(flow: Flow, rpc: Rpc): Execute {
     const { role, text } = policyFor(flow.team, t);
     const cwd = t.workspace || workdir(flow.home, role);
     const settings = await turnSettings(rpc, flow.db, cwd, role.id);
+    const session = workSession(flow.db, role, {
+      ticket: "T-" + t.id,
+      stage: t.stage,
+      label: stageText[t.stage],
+      timer: t.stage === "work" ? t.schedule : undefined,
+      mode: t.stage === "work" || !t.schedule ? t.session : undefined,
+      approval: t.stage === "operate" || t.stage === "package" ? t.approval?.message : undefined,
+    });
     const response = await runJob(rpc, {
+      session,
       role,
       cwd,
       text,
@@ -53,6 +63,7 @@ export class Scheduler {
     readonly flow: Flow,
     private execute: Execute,
     private deliver: Deliver,
+    private rpc?: Rpc,
   ) {}
   get db() {
     return this.flow.db;
@@ -114,6 +125,22 @@ export class Scheduler {
       this.launch(current);
     }
     await this.flush();
+    if (this.rpc) {
+      const timers = new Set(
+        this.db
+          .timers()
+          .filter(
+            (t) => (t.session ?? team.roles.find((r) => r.id === t.role)?.sessions?.timer) === "persistent",
+          )
+          .map((t) => String(t.id)),
+      );
+      for (const t of this.db.list()) if (t.schedule) timers.add(t.schedule);
+      await archiveFinished(this.db, this.rpc, ({ ticket, timer }) => {
+        if (timer) return !timers.has(timer);
+        const id = Number(ticket.slice(2));
+        return !this.jobs.has(id) && terminal(this.db.get(id));
+      });
+    }
     this.onChange();
   }
   private launch(t: Task) {

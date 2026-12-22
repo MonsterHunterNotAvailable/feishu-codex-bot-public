@@ -11,6 +11,7 @@ import {
 } from "../config.ts";
 import type { Rpc } from "../codex/rpc.ts";
 import { apply, catalog, limits, snapshot, type Catalog } from "../codex/settings.ts";
+import { sessionText } from "../codex/sessions.ts";
 import { propose } from "../codex/roles.ts";
 import type { Chats } from "../codex/chat.ts";
 import type { Port } from "../feishu/bot.ts";
@@ -27,6 +28,8 @@ export const help = [
   "/ops 变更要求　交运维拟定方案，私聊确认后再执行",
   "/daily 08:00 分析 {yesterday} 的数据　/every 30 巡检　/timers　查看循环",
   "/watch 30 检查异常　安静巡检，有事才通知",
+  "/task 角色ID --session=ephemeral 临时任务　每轮独立",
+  "/daily 08:00 --session=persistent 连续观察　跨期接续",
   "/timers stop 编号　停止后续循环　/cancel T-1　取消一张单",
   "/status　会话状态　/context　用量　/usage　订阅额度　/queue　排队",
   "/stop　停止当前生成　/compact　压缩　/clear　新对话",
@@ -80,7 +83,7 @@ export class Panels {
         .timers()
         .map(
           (t) =>
-            `#${t.id} · ${t.role} · ${t.at ?? "每 " + t.everyMinutes + " 分钟"}\n${t.prompt}\n下次 ${localTime(t.next, this.team.timezone)}`,
+            `#${t.id} · ${t.role} · ${t.at ?? "每 " + t.everyMinutes + " 分钟"} · ${(t.session ?? this.team.roles.find((r) => r.id === t.role)?.sessions?.timer) === "persistent" ? "跨期接续" : "每期独立"}\n${t.prompt}\n下次 ${localTime(t.next, this.team.timezone)}`,
         )
         .join("\n\n") || "目前没有循环任务。"
     );
@@ -124,7 +127,9 @@ export class Panels {
         const c = await catalog(this.rpc, workdir(this.home, role)),
           s = snapshot(this.db);
         const line = (r: Role) => r.name + " · " + settingsSummary(c, s, r.id);
-        return op === "status" ? line(role) + "\n" + current.state : this.team.roles.map(line).join("\n");
+        return op === "status"
+          ? line(role) + "\n" + sessionText(role) + "\n" + current.state
+          : this.team.roles.map(line).join("\n");
       }
       default:
         return "未知操作，发送 /help 查看命令。";

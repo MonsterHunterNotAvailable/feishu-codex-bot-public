@@ -22,7 +22,13 @@ export type GitPolicy = {
   package?: boolean;
   operator?: string;
 };
+export type Sessions = {
+  chat?: "persistent" | "ephemeral";
+  task?: "task" | "ephemeral";
+  timer?: "ephemeral" | "persistent";
+};
 export type Role = {
+  sessions?: Sessions;
   id: string;
   name: string;
   instructions: string;
@@ -41,7 +47,7 @@ export type Team = {
   concurrency?: number;
   codex?: { binary?: string; provider?: "chatgpt" | "configured"; home?: string; socket?: string };
 };
-export type Proposal = Pick<Role, "id" | "name" | "instructions" | "delegates">;
+export type Proposal = Pick<Role, "id" | "name" | "instructions" | "delegates" | "sessions">;
 export const root = resolve(process.env.FEISHU_BOT_HOME || join(homedir(), ".feishu-codex-bot"));
 export const configPath = (home: string) => join(home, "team.json");
 export function workdir(home: string, role: Role) {
@@ -115,6 +121,20 @@ export function validate(t: Team): Team {
       !r.sandbox || ["read-only", "workspace-write", "danger-full-access"].includes(r.sandbox),
       "沙箱配置无效。",
     );
+    if (r.sessions !== undefined) {
+      const s = r.sessions;
+      check(
+        s &&
+          typeof s === "object" &&
+          !Array.isArray(s) &&
+          Object.entries(s).every(
+            ([k, v]) =>
+              (k === "chat" || k === "task" || k === "timer") &&
+              (v === "ephemeral" || v === (k === "task" ? "task" : "persistent")),
+          ),
+        "会话策略无效，请核对 chat、task 和 timer。",
+      );
+    }
     check(positive(r.parallel), "每个角色的并发数应为正整数。");
     check(r.operations === undefined || typeof r.operations === "boolean", "运维开关应为布尔值。");
   }
@@ -155,9 +175,9 @@ export function validate(t: Team): Team {
 // AI 只提供岗位定义。应用、目录、运维和执行权限由本地配置决定。
 export function withProposal(t: Team, app: string, draft: Proposal[]): Team {
   check(Array.isArray(draft) && draft.length > 0, "方案中没有角色。");
-  const keys = new Set(["id", "name", "instructions", "delegates"]);
+  const keys = new Set(["id", "name", "instructions", "delegates", "sessions"]);
   const roles = draft.map((p) => {
-    check(p && Object.keys(p).every((k) => keys.has(k)), "方案只能指定 ID、名称、职责和协作对象。");
+    check(p && Object.keys(p).every((k) => keys.has(k)), "方案只能指定 ID、名称、职责、会话策略和协作对象。");
     return { ...p, app, sandbox: "read-only" as const };
   });
   return validate({ ...t, roles: t.roles.concat(roles) });
