@@ -19,6 +19,11 @@ export function statusShortcut(text: string, busy: boolean) {
     return;
   }
   const subject = query.replace(/^(?:当前|现在|最新)?的?(?:所有|全部|全队|这些)?/, "");
+  if (
+    /^(?:还有哪些|有哪些|哪些)?(?:活跃|未完成|未结|进行中)的?(?:任务单?|工单)$/.test(subject) ||
+    /^还?有哪些(?:任务单?|工单)$/.test(subject)
+  )
+    return "/tasks";
   if (/^(?:任务单?|工单)?(?:都是?|是|的)?(?:什么)?(?:状态|进度)(?:如何|怎么样了?|了|呢)?$/.test(subject))
     return "/tasks";
   const checkIn = q.replace(/^(?:bot|机器人|你)/i, "");
@@ -34,13 +39,17 @@ export function followup(text: string) {
   const question = q
     .slice(ticket?.[0].length ?? 0)
     .replace(/^(?:这个|这|那|所以)/, "")
-    .replace(/[?!,]*(?:人话版本|详细解释)$/, "")
+    .replace(/[?!,]*(?:人话版本|详细解释|回复给我)[?!]*$/, "")
     .replace(/(?:呢|啊)$/, "");
   const reason =
     /^(?:啥意思|什么意思|怎么回事|(?:出了)?什么问题|啥原因|什么原因|(?:为什么|为啥)(?:卡住|暂停|没完成)?了?|说人话|讲人话|用人话回复我)$/;
   const next =
     /^(?:然后|下一步|接下来|要我做什么|我该怎么办|我要怎么办|怎么办|谁在处理|谁接了|发了[吗么]|好了[吗么]|好了没|完成了[吗么])$/;
-  if (!reason.test(question) && !next.test(question)) return null;
+  const result =
+    /^(?:最终|目前|现在|最新)?的?(?:结果|结论|进展|问题)(?:如何|是(?:什么|啥)|怎么样了?|出?在哪(?:里)?)?$/;
+  const verified = /^(?:测试|验证|核实|检查)过?了?(?:是吧|没|[吗么])$/;
+  if (!reason.test(question) && !next.test(question) && !result.test(question) && !verified.test(question))
+    return null;
   return { id: ticket ? Number(ticket[1]) : undefined };
 }
 

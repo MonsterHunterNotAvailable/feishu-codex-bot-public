@@ -120,6 +120,24 @@ test("追问结合任务板，点名优先于引用，引用优先于最近通�
   assert.equal(db.list("all").length, 2);
 });
 
+test("结单后追问结论只取对应结果，询问活跃任务直接看板", async (t) => {
+  const { bot, db, send, rpc } = mockHub(t);
+  const first = db.create({ role: "role0", title: "核实数据", state: "done", note: "已核实三条记录" });
+  db.create({ role: "role1", title: "独立分析", state: "done", note: "另一个结果" });
+  Object.assign(bot, { previousTicket: async () => first.id });
+  await send("结论呢？");
+  const input = rpc.calls.find((call) => call.method === "turn/start")!.p.input[0].text;
+  assert.match(input, /T-1[\s\S]*已完成.*已核实三条记录/);
+  assert.doesNotMatch(input, /另一个结果/);
+  for (const q of ["结果如何", "问题出在哪里？", "验证过了没？", "测试过了是吧？"]) assert.ok(followup(q), q);
+  for (const q of ["把结果发给客户", "测试过再合并", "结论写进报告", "测试过了"])
+    assert.equal(followup(q), null);
+  for (const q of ["当前活跃的任务？", "现在还有哪些任务？", "有哪些未完成的任务？"])
+    assert.equal(statusShortcut(q, true), "/tasks");
+  assert.equal(statusShortcut("哪些任务需要改？", true), undefined);
+  assert.deepEqual(db.get(first.id), first);
+});
+
 test("普通对话、群聊、其他用户和附件不查私聊任务，历史权限缺失仍能回答", async (t) => {
   const team = makeTeam(1);
   team.apps[0].groups = "judge";
