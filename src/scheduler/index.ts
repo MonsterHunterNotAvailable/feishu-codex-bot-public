@@ -124,12 +124,13 @@ export class Scheduler {
       if (busy >= (role.parallel ?? 1)) continue;
       const current = this.db.atomic(() => {
         const task = this.db.save(
-          { ...t, state: "running", attempt: randomUUID() },
-          `${role.name} 已接单，开始${stageText[t.stage]}。`,
+          { ...t, state: "running", attempt: randomUUID(), retrying: undefined },
+          t.retrying ? `${role.name} 正在重试。` : `${role.name} 已接单，开始${stageText[t.stage]}。`,
         );
-        if (!t.quiet) {
+        if (!t.quiet && !t.retrying) {
           const hint = acceptsRunningNote(t) ? "\n" + replyHint : "";
-          this.db.notify(task, task.note + "\n" + task.title.slice(0, 180) + hint);
+          const handoff = t.handoffs && t.feedback === t.note ? "\n" + t.note.slice(0, 180) : "";
+          this.db.notify(task, task.note + "\n" + task.title.slice(0, 180) + handoff + hint);
         }
         return task;
       });
@@ -147,11 +148,16 @@ export class Scheduler {
           .map((t) => String(t.id)),
       );
       for (const t of this.db.list()) if (t.schedule) timers.add(t.schedule);
-      await archiveFinished(this.db, this.rpc, ({ ticket, timer }) => {
-        if (timer) return !timers.has(timer);
-        const id = Number(ticket.slice(2));
-        return !this.jobs.has(id) && terminal(this.db.get(id));
-      });
+      await archiveFinished(
+        this.db,
+        this.rpc,
+        ({ ticket, timer }) => {
+          if (timer) return !timers.has(timer);
+          const id = Number(ticket.slice(2));
+          return !this.jobs.has(id) && terminal(this.db.get(id));
+        },
+        team.apps.map((app) => app.id),
+      );
     }
     this.onChange();
   }

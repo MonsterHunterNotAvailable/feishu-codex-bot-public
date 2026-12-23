@@ -26,6 +26,7 @@ export const steps: Record<string, string> = {
 export class Output {
   readonly id = randomUUID();
   private start = Date.now();
+  private lastEvent = this.start;
   private timer?: NodeJS.Timeout;
   private active = false;
   private chain = Promise.resolve();
@@ -78,7 +79,12 @@ export class Output {
     return [...this.messages.values()].join("\n\n");
   }
   get activity() {
-    return this.step;
+    const now = Date.now();
+    const elapsed = Math.floor((now - this.start) / 1000);
+    const quiet = Math.floor((now - this.lastEvent) / 1000);
+    return quiet >= 90
+      ? `已有 ${quiet} 秒没有新进展。上次状态为${this.step}`
+      : `${this.step} · ${elapsed} 秒`;
   }
   get visible() {
     return this.active;
@@ -89,6 +95,7 @@ export class Output {
     if (this.cardId) this.flush();
   }
   onEvent({ method, params: p }: Notification) {
+    if (method.startsWith("item/") || method === "turn/started") this.lastEvent = Date.now();
     const item = p.item;
     if (method === "item/started") {
       if (item.phase === "commentary") this.progress.add(item.id);
@@ -112,7 +119,6 @@ export class Output {
     if (this.active && Date.now() - this.start >= 2000 && Date.now() - this.lastFlush >= 1000) this.flush();
   }
   private view(text: string, plain = false) {
-    const secs = Math.floor((Date.now() - this.start) / 1000);
     return renderCard({
       role: this.role,
       runId: this.id,
@@ -120,7 +126,7 @@ export class Output {
       stopping: this.stopped,
       text,
       plain,
-      step: `${this.step} · ${secs} 秒`,
+      step: this.activity,
       footer: "",
     });
   }
@@ -185,6 +191,7 @@ export class Output {
         for (let i = 0; i < chars.length; i += 4000)
           await this.bot.sendText(this.chat, chars.slice(i, i + 4000).join(""));
       }
+      if (this.state === "done") return result;
     } finally {
       await Promise.all(
         this.reactions.map(async (promise) => {

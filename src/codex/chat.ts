@@ -2,11 +2,13 @@ import type { NormalizedMessage } from "@larksuiteoapi/node-sdk";
 import { check, friendly, type Role, type Team, workdir } from "../config.ts";
 import type { Port } from "../feishu/bot.ts";
 import { inputOf, sendLocalFile } from "../feishu/input.ts";
+import { taskContext } from "../feishu/questions.ts";
 import { Output } from "../feishu/output.ts";
-import { type Store } from "../tasks/store.ts";
+import { type Store, stageText, stateText } from "../tasks/store.ts";
 import { type Rpc, type Notification, type ToolCall } from "./rpc.ts";
-import { interrupt, lastAnswer, objectSchema, options, stringField } from "./turn.ts";
+import { interrupt, lastAnswer, objectSchema, options, stringField, textInput } from "./turn.ts";
 import { turnSettings } from "./settings.ts";
+import { tryArchive, resumeThread, openingFailed } from "./sessions.ts";
 
 type Saved = {
   app: string;
@@ -22,6 +24,7 @@ type Saved = {
   turn?: string;
   usage?: string;
   actor?: string;
+  askedAt?: number;
 };
 type Live = {
   out: Output;
@@ -47,6 +50,7 @@ type Assign = (from: string, to: string, title: string) => number;
 export type ChatBridge = {
   configure?: (role: Role, chat: string, privateOwner: boolean) => { instructions: string; config?: object };
   assign: (from: string, to: string, title: string, key: string) => Promise<string>;
+  taskInfo?: (id: number) => Promise<string | undefined>;
   sendFile?: (role: Role, chat: string, path: string) => Promise<string>;
 };
 
@@ -82,20 +86,20 @@ export class Chats {
   private async detach(chat: Chat, archive: boolean) {
     const id = key(chat.saved);
     if (this.byKey.get(id) !== chat) return;
+    const { app, thread } = chat.saved;
+    const retired =
+      archive && thread && this.db.read(id, null)
+        ? { key: "cleared:" + app + ":" + thread, app, thread, retryAt: this.db.now() + 60000 }
+        : undefined;
+    this.db.atomic(() => {
+      this.db.remove(id);
+      if (retired) this.db.write(retired.key, retired);
+    });
     this.byKey.delete(id);
-    this.db.remove(id);
-    const threadId = chat.saved.thread;
-    if (!threadId) return;
-    this.byThread.delete(threadId);
-    if (archive) {
-      try {
-        await this.rpc.request("thread/archive", { threadId });
-        return;
-      } catch {
-        console.warn("已解除聊天绑定，原会话尚未归档。");
-      }
-    }
-    await this.rpc.request("thread/unsubscribe", { threadId }).catch(() => {});
+    if (!thread) return;
+    this.byThread.delete(thread);
+    if (retired && (await tryArchive(this.db, this.rpc, retired))) return;
+    await this.rpc.request("thread/unsubscribe", { threadId: thread }).catch(() => {});
   }
   private register(s: Saved, role: Role) {
     const bot = this.bots.get(s.app)!;
@@ -134,7 +138,7 @@ export class Chats {
       }
       if (!s.active && !loaded.has(s.thread)) continue;
       try {
-        const thread = await this.resume(chat);
+        const thread = await this.resume(chat, "recover");
         if (thread.status?.type === "active") {
           const live = this.open(chat);
           live.busy = true;
@@ -155,6 +159,21 @@ export class Chats {
   }
   private get(role: Role, chat: string) {
     return this.byKey.get(key({ app: role.app, chat, role: role.id }));
+  }
+  // An informal "yes" to a later conversation question must not release an older plan.
+  discussionAt(role: Role, msg: NormalizedMessage) {
+    if (msg.replyToMessageId || msg.chatType !== "p2p") return 0;
+    const answer = msg.content
+      .normalize("NFKC")
+      .trim()
+      .replace(/[。.!~,\s]+$/u, "");
+    if (
+      !/^(?:可以|好|好的|好滴|行|对|对的|是|是的|同意|嗯嗯?|没问题|没错|👍|yes|y)(?:啊|吧|啦|呀|了|的|嘛)?$/iu.test(
+        answer,
+      )
+    )
+      return 0;
+    return this.get(role, msg.chatId)?.saved.askedAt ?? 0;
   }
   get busy() {
     return [...this.byKey.values()].some((c) => !!c.live);
@@ -203,6 +222,20 @@ export class Chats {
     this.save(chat);
     return live;
   }
+  private async taskInfo(id: number) {
+    if (this.bridge) return this.bridge.taskInfo?.(id);
+    const t = this.db.get(id);
+    const role = t.prompt?.role ?? t.role;
+    return JSON.stringify({
+      title: t.title.slice(0, 180),
+      role: this.team.roles.find((r) => r.id === role)?.name ?? role,
+      state: stateText[t.state],
+      stage: stageText[t.stage],
+      note: t.note.slice(0, 600),
+      question: t.prompt?.summary.slice(0, 600),
+      bundledInto: t.bundledInto,
+    });
+  }
   message(role: Role, msg: NormalizedMessage, privileged: boolean, judge = false) {
     const s = {
       app: role.app,
@@ -230,8 +263,12 @@ export class Chats {
     chat.chain = chat.chain
       .then(async () => {
         if (live.stopping || chat.live !== live) return;
-        await this.ensure(chat);
-        const { input, seen } = await inputOf(this.home, chat.bot, msg, chat.saved.seen, judge);
+        await this.ensure(chat).catch(openingFailed);
+        const { input, seen, quoted } = await inputOf(this.home, chat.bot, msg, chat.saved.seen, judge);
+        if (s.privileged) {
+          const context = await taskContext(chat.bot, msg, quoted, (id) => this.taskInfo(id));
+          if (context) input.unshift(textInput(context));
+        }
         if (live.stopping || chat.live !== live) return;
         const source = "history:" + key(chat.saved);
         const history = s.privileged ? this.db.read(source, "") : "";
@@ -295,20 +332,25 @@ export class Chats {
     );
     return custom?.config ? { ...opts, config: custom.config } : opts;
   }
-  private async resume(chat: Chat) {
-    const r = await this.rpc.request("thread/resume", {
-      threadId: chat.saved.thread,
-      excludeTurns: false,
-      ...this.config(chat),
-    });
-    chat.ready = true;
+  private async resume(chat: Chat, purpose: "recover" | "next") {
+    const s = chat.saved;
+    const before = s.thread!;
+    const r = await resumeThread(this.rpc, before, { ...this.config(chat), excludeTurns: false }, purpose);
+    if (r.thread.id !== before) {
+      this.byThread.delete(before);
+      this.byThread.set(r.thread.id, chat);
+      s.thread = r.thread.id;
+      this.save(chat);
+      await this.name(chat);
+    }
+    chat.ready = !r.readOnly;
     return r.thread;
   }
   private async ensure(chat: Chat) {
     if (chat.ready) return;
     const s = chat.saved;
     if (s.thread) {
-      await this.resume(chat);
+      await this.resume(chat, "next");
       return;
     }
     const tools = [tool("notify", "仅在当前聊天需要主动通知时发送文字。", { message: stringField })];
@@ -338,6 +380,10 @@ export class Chats {
     this.byThread.set(r.thread.id, chat);
     this.save(chat);
     if (ephemeral) return;
+    await this.name(chat);
+  }
+  private async name(chat: Chat) {
+    const s = chat.saved;
     await this.rpc
       .request("thread/name/set", {
         threadId: s.thread,
@@ -436,7 +482,11 @@ export class Chats {
     Object.assign(chat.saved, { active: false, visible: false, turn: undefined, card: undefined });
     this.save(chat);
     if (chat.role.sessions?.chat === "ephemeral") void this.detach(chat, false);
-    await l.out.finish(error, answer).catch(() => console.warn("聊天交付失败。"));
+    const delivered = await l.out.finish(error, answer).catch(() => console.warn("聊天交付失败。"));
+    if (chat.saved.privileged && delivered) {
+      chat.saved.askedAt = /[?？][\s*"’”」）)]*$/u.test(delivered) ? this.db.now() : undefined;
+      this.save(chat);
+    }
     if (l.queued && !l.stopping) void this.message(chat.role, l.queued, false, true);
   }
   async stop(role: Role, id: string, clear = false) {

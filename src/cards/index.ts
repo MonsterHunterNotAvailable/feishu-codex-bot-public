@@ -274,6 +274,8 @@ export function taskCard(db: Store, rev = 0, tab = "tasks", page = 0, id?: numbe
     return card("任务 T-" + id, body);
   }
   const list = tab === "closed" ? db.list("closed") : tab === "pending" ? waiting : open;
+  const asleep = tab === "tasks" && open.every((t) => t.state === "sleeping");
+  const recent = asleep && open.length < 6 ? db.list("closed").slice(0, Math.min(3, 6 - open.length)) : [];
   const current = Math.max(0, Math.min(page, Math.ceil(list.length / 6) - 1));
   return card("任务看板", [
     cols(
@@ -288,9 +290,22 @@ export function taskCard(db: Store, rev = 0, tab = "tasks", page = 0, id?: numbe
         ["结单记录", "closed"],
       ].map(([name, op]) => button(name, op, rev, tab === op ? "primary" : "default")),
     ),
-    ...(list.length
-      ? list.slice(current * 6, current * 6 + 6).flatMap((t) => [hr, row(t, rev, tz)])
-      : [md(tab === "pending" ? "没有需要你决定的任务。" : "这一页没有任务。")]),
+    ...(asleep
+      ? [
+          md(
+            open.length
+              ? "只剩定时等待，到点自动继续，不影响接新任务。"
+              : recent.length
+                ? "当前没有未结任务。"
+                : "当前没有任务。",
+          ),
+        ]
+      : []),
+    ...(!list.length && !asleep
+      ? [md(tab === "pending" ? "没有需要你决定的任务。" : "这一页没有任务。")]
+      : []),
+    ...list.slice(current * 6, current * 6 + 6).flatMap((t) => [hr, row(t, rev, tz)]),
+    ...(recent.length ? [hr, md("**最近结单**"), ...recent.map((t) => row(t, rev, tz))] : []),
     ...paging(list.length, current, 6, tab, rev),
     hr,
     cols(home(rev), button("刷新", tab + ":" + current, rev)),

@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { normalize } from "@larksuiteoapi/node-sdk";
 import { Hub } from "../src/hub.ts";
+import { Bot } from "../src/feishu/bot.ts";
+import { followup, statusShortcut } from "../src/feishu/questions.ts";
 import { Store } from "../src/tasks/store.ts";
 import { fixture, makeTeam } from "./helpers.ts";
 import { message, mockHub, type FakeBot } from "./channel.ts";
@@ -16,6 +19,128 @@ async function drain(hub: Hub) {
   await hub.scheduler.settle();
   await hub.scheduler.tick();
 }
+
+test("短状态问题直接显示看板或当前队列，复杂要求仍交给对话", async (t) => {
+  for (const text of ["现在这些任务都是什么状态？", "总结一下当前状态", "任务进度", "卡住了？"])
+    assert.equal(statusShortcut(text, false), "/tasks", text);
+  for (const text of ["ｔ２ 现在什么状态了？", "看看 T-2", "查T2进度", "T2怎么样了？"])
+    assert.equal(statusShortcut(text, true), "/tasks T-2", text);
+  for (const text of ["卡住了？？", "机器人还在跑吗", "还在工作么？"])
+    assert.equal(statusShortcut(text, true), "/queue");
+  for (const text of [
+    "T2 什么状态，继续做",
+    "查 T2 和 T3",
+    "继续",
+    "确认",
+    "取消",
+    "T-2 暂停一下",
+    "查下状态并出报告",
+  ]) {
+    assert.equal(statusShortcut(text, true), undefined);
+    assert.equal(followup(text), null);
+  }
+  const { send, db, rpc, bot, card } = mockHub(t);
+  db.create({ role: "role0", title: "摘要", state: "done" });
+  await send("现在这些任务都是什么状态？");
+  assert.match(card(), /最近结单/);
+  assert.match(card(), /摘要/);
+  db.create({ role: "role0", title: "下周复核", state: "sleeping", due: db.now() + 86400000 });
+  await send("任务进度");
+  assert.match(card("card1"), /不影响接新任务[\s\S]*下周复核[\s\S]*最近结单[\s\S]*摘要/);
+  await send("T1什么状态了？");
+  assert.match(JSON.stringify([...bot.cards.values()]), /任务 T-1/);
+  assert.equal(rpc.calls.length, 0);
+  rpc.auto = false;
+  await send("写个提纲");
+  await send("卡住了？？");
+  assert.match(bot.messages.at(-1)!.text, /待发送/);
+  assert.ok(!rpc.calls.some((c) => c.method === "turn/steer"));
+  assert.equal(rpc.calls.filter((c) => c.method === "turn/start").length, 1);
+});
+
+test("只认当前私聊中紧邻问题的本应用通知，忽略抢先到达的下一条消息", async () => {
+  const bot = new Bot("test", "test");
+  const msg = message("什么原因？");
+  const notice = (id: number, sender = "test") => ({
+    sender: { sender_type: "app", id: sender },
+    message_id: "notice" + id,
+    msg_type: "text",
+    chat_id: msg.chatId,
+    body: { content: JSON.stringify({ text: `T-${id} · 更新` }) },
+  });
+  const question = { message_id: msg.messageId, sender: { sender_type: "user" } };
+  const items = [notice(3), question, notice(2), notice(1)];
+  (bot.channel.rawClient.im.v1.message as any).list = async (p: any) => {
+    assert.equal(p.params.container_id, msg.chatId);
+    assert.equal(p.params.page_size, 8);
+    return { data: { items } };
+  };
+  assert.equal(await bot.previousTicket(msg), 2);
+  items[2] = notice(2, "other");
+  assert.equal(await bot.previousTicket(msg), undefined);
+  items[2] = question;
+  assert.equal(await bot.previousTicket(msg), undefined);
+});
+
+test("追问结合任务板，点名优先于引用，引用优先于最近通知，不会补单或授权", async (t) => {
+  const { bot, rpc, send, db } = mockHub(t, makeTeam(3));
+  const one = db.create({ role: "role1", title: "旧主题", state: "paused" });
+  const two = db.create({
+    role: "role2",
+    title: "本次主题",
+    state: "waiting",
+    prompt: {
+      kind: "operate",
+      role: "role2",
+      summary: "核对计划",
+      receipt: { app: "a0", owner: "owner", message: "request", at: 1 },
+    },
+  });
+  db.linkReply(one.id, { app: "a0", owner: "owner", message: "old" });
+  let reads = 0;
+  Object.assign(bot, {
+    previousTicket: async () => {
+      reads++;
+      return two.id;
+    },
+  });
+  bot.message = async () => ({ line: "[本助手] T-1 已接单", media: [] });
+  const inputs = () =>
+    rpc.calls.filter((c) => c.method === "turn/start" || c.method === "turn/steer").at(-1)!.p.input;
+  await send("什么原因？详细解释");
+  assert.match(inputs()[0].text, /T-2[\s\S]*本次主题.*角色2.*等你决定.*核对计划/);
+  assert.doesNotMatch(inputs()[0].text, /旧主题|request|owner/);
+  await send("啥意思？", { replyToMessageId: "old" });
+  assert.match(inputs()[0].text, /T-1[\s\S]*旧主题.*已暂停/);
+  await send("T2 为什么暂停？", { replyToMessageId: "old" });
+  assert.match(inputs()[0].text, /T-2[\s\S]*本次主题/);
+  assert.equal(reads, 1);
+  assert.deepEqual(db.get(one.id), one);
+  assert.deepEqual(db.get(two.id), two);
+  assert.equal(db.list("all").length, 2);
+});
+
+test("普通对话、群聊、其他用户和附件不查私聊任务，历史权限缺失仍能回答", async (t) => {
+  const team = makeTeam(1);
+  team.apps[0].groups = "judge";
+  team.apps[0].allowedUsers = ["reader"];
+  const { bot, send, rpc } = mockHub(t, team);
+  let calls = 0;
+  Object.assign(bot, {
+    previousTicket: async () => {
+      calls++;
+      throw new Error("history unavailable");
+    },
+  });
+  await send("请写份说明");
+  await send("为什么？", { senderId: "reader", chatId: "other" });
+  await send("为什么？", { chatId: "group", chatType: "group", mentionedBot: true });
+  await send("为什么？", { resources: [{ type: "image", fileKey: "image" }] });
+  assert.equal(calls, 0);
+  await send("下一步呢？");
+  assert.equal(calls, 1);
+  assert.match(JSON.stringify(rpc.calls.at(-1)!.p), /下一步呢/);
+});
 
 test("真实 SDK 的回复字段定位原单，重开数据库后续用同一线程，结单归档", async (t) => {
   const { hub, home, apps, team, db, bot, app, rpc, send } = mockHub(t, makeTeam(1));
@@ -169,6 +294,30 @@ test("群聊、其他用户、普通引用和命令不追加到单，补充也�
   assert.equal(db.get(1).approval?.summary, "方案乙");
 });
 
+test("回复后来的聊天提问不会误批旧方案，原请求仍可直接确认", async (t) => {
+  const team = makeTeam(1);
+  team.roles[0].operations = true;
+  const { hub, rpc, send, db } = mockHub(t, team);
+  rpc.answer = JSON.stringify({ outcome: "plan", summary: "调整任务频率" });
+  await send("/ops 检查任务");
+  await drain(hub);
+  const pending = db.get(1);
+  assert.equal(pending.state, "waiting");
+  db.now = () => pending.updated + 2000;
+  rpc.answer = "**需要我先列出差异吗？**";
+  await send("这两份报告有什么区别");
+  await delay(15);
+  rpc.answer = "这里是对比结果。";
+  await send("可以");
+  await delay(15);
+  assert.deepEqual(db.get(1), pending);
+  assert.match(JSON.stringify(rpc.calls.filter((x) => x.method === "turn/start").at(-1)?.p), /可以/);
+  rpc.answer = JSON.stringify({ outcome: "done", summary: "已完成" });
+  await send("ok");
+  await drain(hub);
+  assert.equal(db.get(1).approval?.summary, "调整任务频率");
+});
+
 test("回复资料问题可以直接说好，回复批准请求仍按原单确认", async (t) => {
   const { hub, rpc, send, db, bot } = mockHub(t, makeTeam(1));
   rpc.answer = JSON.stringify({ outcome: "question", summary: "改用短标题，可以吗？" });
@@ -233,7 +382,7 @@ test("保留两种命令入口，回复暂停提醒也能在原单继续", async
 });
 
 test("补充不会绕过三轮确认，也不会重放已经开始的出包和运维", async (t) => {
-  const { db, flow, run, actor } = fixture(t, makeTeam(1), async () => ({
+  const { db, flow, run, actor, sent } = fixture(t, makeTeam(1), async () => ({
     outcome: "problem",
     issue: "missing",
     summary: "缺少样本",
@@ -241,6 +390,9 @@ test("补充不会绕过三轮确认，也不会重放已经开始的出包和�
   flow.assign("role0", "统计");
   for (let i = 0; i < 4; i++) await run();
   const prompt = db.get(1).prompt!;
+  assert.equal(sent.filter((s) => s.includes("已接单")).length, 1);
+  assert.equal(sent.filter((s) => s.includes("已尝试三轮")).length, 1);
+  assert.equal(db.history(1).filter((e) => e.body.includes("正在重试")).length, 2);
   const held = flow.note(1, "补充一份样本");
   assert.equal(held.state, "waiting");
   assert.equal(held.prompt?.receipt?.message, prompt.receipt!.message);

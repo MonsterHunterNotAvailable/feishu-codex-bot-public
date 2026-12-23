@@ -35,6 +35,7 @@ export type Task = {
   parent?: number;
   followup?: boolean;
   handoffs?: number;
+  retrying?: boolean;
   bundledInto?: number;
   due?: number;
   schedule?: string;
@@ -181,7 +182,12 @@ export class Store {
         ? ""
         : `WHERE json_extract(data,'$.state') ${view === "open" ? "NOT" : ""} IN ('done','cancelled')`;
     return this.db
-      .prepare("SELECT data FROM task " + where + " ORDER BY id " + (view === "closed" ? "DESC" : "ASC"))
+      .prepare(
+        "SELECT data FROM task " +
+          where +
+          " ORDER BY " +
+          (view === "closed" ? "json_extract(data,'$.updated') DESC, id DESC" : "id ASC"),
+      )
       .all()
       .map((r) => decode<Task>(r)!);
   }

@@ -1,19 +1,22 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { basename, join } from "node:path";
 import { configPath, friendly, loadTeam, root } from "../src/config.ts";
 import { inspect, record } from "../src/maintenance.ts";
 
 process.umask(0o077);
 const argv = process.argv.slice(2);
 try {
-  const local = fileURLToPath(new URL("../../feishu-codex-bot.local/MAINTENANCE.md", import.meta.url));
-  if (!argv.includes("--json") && existsSync(local))
-    console.log("本机有独立的运行交接说明，请先查阅同级 feishu-codex-bot.local/MAINTENANCE.md。");
-  const embedded = fileURLToPath(new URL("../../feishu-codex-bot.local/live/team.json", import.meta.url));
-  if (existsSync(local) && existsSync(embedded) && !existsSync(configPath(root))) {
+  const project = fileURLToPath(new URL("../", import.meta.url));
+  const sibling = "../" + basename(project) + ".local";
+  const local = join(project, sibling);
+  const manual = !process.env.FEISHU_BOT_HOME && existsSync(join(local, "MAINTENANCE.md"));
+  if (!argv.includes("--json") && manual)
+    console.log("本机有独立的运行交接说明，请先查阅 " + sibling + "/MAINTENANCE.md。");
+  if (manual && existsSync(join(local, "check.py")) && !existsSync(configPath(root))) {
     // A neighbouring project is never executed implicitly. Its task board can be external.
-    const command =
-      "python3 -B ../feishu-codex-bot.local/check.py" + (argv.includes("--record") ? " --record" : "");
+    const checker = "'" + (sibling + "/check.py").replaceAll("'", "'\\''") + "'";
+    const command = "python3 -B " + checker + (argv.includes("--record") ? " --record" : "");
     console.log(
       argv.includes("--json")
         ? JSON.stringify({ embedded: true, command })

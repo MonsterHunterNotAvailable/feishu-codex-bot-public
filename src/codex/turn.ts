@@ -1,10 +1,12 @@
-import type { workSession } from "./sessions.ts";
+import { resumeThread, type workSession } from "./sessions.ts";
 import type { Notification, Rpc } from "./rpc.ts";
 import { check, UserError, type Role } from "../config.ts";
 
 export const textInput = (text: string) => ({ type: "text", text, text_elements: [] });
 export const style =
-  "先说结论，短句，说明已完成、证据、下一步和需要用户决定的事。省略寒暄和收到之类的开场。不要显示内部推理、密钥或原始命令参数。";
+  "先直接回答用户的问题，日常追问用几句白话，用户要细节再展开。省略寒暄、收到和准备做什么的开场。" +
+  "谈任务时按单号区分已完成、已交接和已验证，别把发单当成接单。卡住就说清原因、影响、接下来谁处理，只有确实等用户决定才说去哪回复什么。" +
+  "追问原因或进度不代表同意执行，不新派单、不重试。不要显示内部推理、密钥或原始命令参数。";
 export function options(role: Role, cwd: string, instructions = role.instructions) {
   return {
     cwd,
@@ -47,8 +49,10 @@ export type Job = {
 export async function runJob(rpc: Rpc, job: Job): Promise<string> {
   if (job.session && job.thread) check(job.turn, "原轮次状态未知，已暂停，未重复执行。");
   const opts = options(job.role, job.cwd);
-  const { thread } = job.thread
-    ? await rpc.request("thread/resume", { threadId: job.thread, excludeTurns: false, ...opts })
+  const { thread, readOnly } = job.thread
+    ? await resumeThread(rpc, job.thread, { ...opts, excludeTurns: false }, "recover").catch((e) => {
+        throw e instanceof UserError ? e : new UserError("无法核实原轮次的结果，已暂停，未重复执行。");
+      })
     : job.session
       ? await job.session.open(rpc, opts)
       : await rpc.request("thread/start", {
@@ -59,7 +63,7 @@ export async function runJob(rpc: Rpc, job: Job): Promise<string> {
   try {
     return await runTurn(rpc, job, thread);
   } finally {
-    if (job.ephemeral || job.session)
+    if (!readOnly && (job.ephemeral || job.session))
       await rpc.request("thread/unsubscribe", { threadId: thread.id }).catch(() => {});
   }
 }

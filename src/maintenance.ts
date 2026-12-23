@@ -39,6 +39,14 @@ export function inspect(home: string, team: Team, days = 7, now = Date.now()) {
     const flag = (code: string, detail: string, id?: number) =>
       result.issues.push({ code, detail, ...(id ? { id } : {}) });
     if (!online) flag("heartbeat", "先核对中转进程和最近一次启动记录。");
+    const archives = Number(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM kv WHERE (key LIKE 'session:%' OR key LIKE 'cleared:%') AND json_extract(data,'$.retryAt') IS NOT NULL",
+        )
+        .get()!.n,
+    );
+    if (archives) flag("archive_pending", `${archives} 个会话等待重试归档。任务状态不受影响。`);
     for (const app of team.apps)
       if (online && (!beat!.apps.includes(app.id) || beat!.offline.includes(app.id)))
         flag("offline", "应用 " + app.id + " 的连接需要核对。");

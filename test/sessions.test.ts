@@ -231,3 +231,184 @@ test("停止循环保留已生成的待补充单，结单后再归档", async (t
   assert.equal(ids()[0], ids()[1]);
   assert.deepEqual(archived(), [ids()[0]]);
 });
+
+function occupied(f: ReturnType<typeof setup>, id: string) {
+  const { rpc } = f;
+  const original = rpc.request.bind(rpc);
+  const names = new Map([[id, "示例"]]);
+  const archived = new Set<string>();
+  let blocked = true;
+  let active = false;
+  let reason = "already has an active writer";
+  let failFork = false;
+  rpc.request = async (method, p) => {
+    if (method === "thread/resume" && p.threadId === id && blocked) {
+      rpc.calls.push({ method, p });
+      throw Object.assign(new Error("thread " + id + " " + reason), { code: -32600 });
+    }
+    if (method === "thread/fork") {
+      rpc.calls.push({ method, p });
+      if (failFork) throw new Error("could not fork");
+      return { thread: { id: "copy", forkedFromId: id, status: { type: "idle" } } };
+    }
+    const r = await original(method, p);
+    if (method === "thread/name/set") {
+      names.set("copy", p.name);
+      names.set(id, p.name);
+    }
+    if (method === "thread/read") {
+      r.thread.name = names.get(p.threadId);
+      r.thread.cwd = "example";
+      r.thread.forkedFromId = p.threadId === "copy" ? id : undefined;
+      if (active && p.threadId === id) r.thread.status.type = "active";
+      if (archived.has(p.threadId))
+        r.thread.path = "/example/archived_sessions/rollout-" + p.threadId + ".jsonl";
+    }
+    if (method === "thread/archive") {
+      if (archived.has(p.threadId)) throw new Error("no rollout found");
+      archived.add(p.threadId);
+    }
+    return r;
+  };
+  return {
+    lost: () => {
+      reason = "unrelated error";
+    },
+    busy: () => {
+      active = true;
+    },
+    release: () => {
+      blocked = false;
+      active = false;
+    },
+    fail: () => {
+      failFork = true;
+    },
+    archived,
+    names,
+  };
+}
+
+test("任务恢复遇到写锁时沿用历史和当前权限，同一绑定只派生一次，结束前不归档", async (t) => {
+  const f = setup(t);
+  const { hub, db, run, ids, calls, archived } = f;
+  hub.flow.assign("role0", "校对资料");
+  await run("question");
+  const first = ids()[0];
+  occupied(f, first);
+  hub.flow.note(1, "补上摘要");
+  await run("question");
+  await hub.scheduler.tick();
+  assert.equal(db.get(1).state, "waiting");
+  assert.deepEqual(ids(), [first, "copy"]);
+  assert.equal(calls("thread/fork")[0].threadId, first);
+  assert.equal(calls("thread/fork")[0].sandbox, calls("thread/start")[0].sandbox);
+  assert.equal(calls("thread/fork")[0].ephemeral, false);
+  assert.deepEqual(archived(), []);
+  f.restart();
+  hub.flow.note(1, "定稿");
+  await run();
+  await run();
+  assert.deepEqual(ids(), [first, "copy", "copy"]);
+  assert.deepEqual(archived(), ["copy", first]);
+  assert.equal(db.values("session:").length, 0);
+});
+
+test("已提交的轮次被占用，只读找回结果，不新开轮次或派生线程", async (t) => {
+  const f = setup(t);
+  const { team, home, db, rpc, ids, calls } = f;
+  const role = team.roles[0];
+  const session = workSession(db, role, { ticket: "T-7", stage: "work", label: "初稿" });
+  const job = { role, session, cwd: home, text: "准备摘要" };
+  const answer = await runJob(rpc, job);
+  const thread = ids()[0],
+    turn = rpc.turns.get(thread).id;
+  occupied(f, thread);
+  assert.equal(await runJob(rpc, { ...job, thread, turn }), answer);
+  rpc.turns.get(thread).status = "inProgress";
+  await assert.rejects(runJob(rpc, { ...job, thread, turn }), /未重复|核对|仍在/);
+  assert.equal(calls("thread/fork").length, 0);
+  assert.equal(ids().length, 1);
+});
+
+test("运行中、其他错误或派生失败时保留原绑定，不发新请求", async (t) => {
+  for (const kind of ["busy", "lost", "fail"] as const) {
+    const f = setup(t);
+    const session = workSession(f.db, f.team.roles[0], { ticket: "T-2", stage: "work", label: "草稿" });
+    const { thread } = await session.open(f.rpc, {});
+    const lock = occupied(f, thread.id);
+    lock[kind]();
+    await assert.rejects(session.open(f.rpc, {}), (e: any) => {
+      assert.equal(e.sessionOpenFailed, true);
+      assert.match(e.message, /会话/);
+      assert.doesNotMatch(e.message, /unrelated error|could not fork/);
+      return true;
+    });
+    assert.equal(f.calls("thread/fork").length, kind === "fail" ? 1 : 0);
+    assert.equal(f.db.values<any>("session:")[0].thread, thread.id);
+    assert.equal(f.ids().length, 0);
+  }
+});
+
+test("仅清理已结束的本单，已归档的线程免重试，其他人的父线程不动", async (t) => {
+  const f = setup(t);
+  const session = workSession(f.db, f.team.roles[0], { ticket: "T-9", stage: "work", label: "翻译" });
+  const { thread } = await session.open(f.rpc, {});
+  const lock = occupied(f, thread.id);
+  await session.open(f.rpc, {});
+  lock.archived.add("copy");
+  lock.names.set(thread.id, "其他会话");
+  await archiveFinished(f.db, f.rpc, () => true);
+  assert.deepEqual(f.archived(), []);
+  assert.deepEqual(f.db.values("session:"), []);
+});
+
+test("私聊下一个问题遇到桌面写锁，回复仍走原聊天，清空只归档该聊天", async (t) => {
+  const f = setup(t);
+  await f.send("记住这个示例");
+  await delay(15);
+  const first = f.ids()[0];
+  f.hub.stop();
+  const lock = occupied(f, first);
+  const h = new Hub(f.home, f.team, f.db, f.rpc, f.apps, undefined, 2);
+  t.after(() => h.stop());
+  await h.chats.restore();
+  assert.equal(f.calls("thread/fork").length, 0);
+  const { message } = await import("./channel.ts");
+  await h.receive(f.app, message("举例"));
+  await delay(15);
+  assert.deepEqual(f.ids(), [first, "copy"]);
+  assert.equal(h.chats.status(f.team.roles[0], "chat").thread, "copy");
+  assert.equal(f.bot.typed.size, 0);
+  assert.equal(f.db.values<any>("chat:")[0].thread, "copy");
+  lock.archived.add(first);
+  await h.receive(f.app, message("/clear"));
+  assert.deepEqual(f.archived(), ["copy"]);
+});
+
+test("清空时原聊天被占用，立即开启新上下文，重启后只补归档旧线程", async (t) => {
+  const f = setup(t);
+  await f.send("示例");
+  await delay(15);
+  const first = f.ids()[0];
+  const lock = occupied(f, first);
+  lock.busy();
+  await f.send("/clear");
+  assert.equal(f.db.values("chat:").length, 0);
+  assert.equal(f.db.values("cleared:").length, 1);
+  await f.send("新的问题");
+  await delay(15);
+  const second = f.ids()[1];
+  assert.notEqual(first, second);
+  f.restart();
+  lock.release();
+  await f.run();
+  assert.deepEqual(f.archived(), []);
+  const now = f.db.now();
+  f.db.now = () => now + 60001;
+  await f.run();
+  assert.deepEqual(f.archived(), [first]);
+  assert.deepEqual(f.ids(), [first, second]);
+  assert.equal(f.db.values("cleared:").length, 0);
+  assert.equal(f.db.values<any>("chat:")[0].thread, second);
+});

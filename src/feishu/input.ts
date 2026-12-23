@@ -19,8 +19,10 @@ export async function inputOf(home: string, bot: Port, msg: NormalizedMessage, s
       seen = h.newest ?? seen;
     }
   }
+  let quoted: string | undefined;
   if (msg.replyToMessageId) {
     const q = await bot.message(msg.replyToMessageId, label);
+    quoted = q.line;
     parts.push("被引用的内容", q.line, "---");
     media.push(...q.media);
   }
@@ -58,7 +60,7 @@ export async function inputOf(home: string, bot: Port, msg: NormalizedMessage, s
     const changed = text.replace(placeholder, () => description);
     text = changed === text ? text + "\n" + description : changed;
   }
-  return { input: [textInput(text), ...images], seen };
+  return { input: [textInput(text), ...images], seen, quoted };
 }
 export async function sendLocalFile(bot: Port, chat: string, cwd: string, path: string) {
   const file = await realpath(path);

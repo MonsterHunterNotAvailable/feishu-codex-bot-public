@@ -191,12 +191,15 @@ test("本地维护只读检查，不泄露任务正文，不把定时等待当�
   db.write("health", { at: now, apps: ["a0"], offline: [], busy: 0 });
   db.create({ role: "role0", title: "private title", state: "sleeping", due: now + 50000 });
   db.create({ role: "role1", title: "no receipt", state: "waiting" });
+  db.write("session:active", { thread: "private-thread" });
+  db.write("session:closed", { thread: "private-thread", retryAt: now + 60000 });
   const late = db.create({ role: "role1", title: "late", state: "queued" });
   const count = db.list("all").length;
   db.write("health", { at: now + 200000, apps: ["a0"], offline: [], busy: 0 });
   const r = inspect(home, team, 7, now + 200000);
   assert.equal(r.issues.find((i) => i.code === "queue")?.id, late.id);
   assert.ok(r.issues.find((i) => i.code === "receipt"));
+  assert.match(r.issues.find((i) => i.code === "archive_pending")!.detail, /^1 个/);
   assert.ok(r.issues.find((i) => i.code === "wake"));
   assert.equal(
     inspect(home, team, 7, now).issues.some((i) => i.code === "wake"),
@@ -205,7 +208,7 @@ test("本地维护只读检查，不泄露任务正文，不把定时等待当�
   record(home, r);
   assert.doesNotMatch(
     readFileSync(join(home, "maintenance", "reports.jsonl"), "utf8"),
-    /private title|no receipt/,
+    /private title|no receipt|private-thread/,
   );
   assert.equal(db.list("all").length, count);
 });
@@ -249,7 +252,7 @@ test("三名普通角色沿同一任务自动接力，每段有独立线程，�
   const team = makeTeam(3, true);
   team.roles[0].delegates = ["role1"];
   team.roles[1].delegates = ["role2"];
-  const { flow, run, db } = fixture(t, team, async (job, _signal, started) => {
+  const { flow, run, db, sent } = fixture(t, team, async (job, _signal, started) => {
     assert.equal(job.approval, undefined);
     assert.equal(job.thread, undefined);
     started(job.role + "thread");
@@ -266,6 +269,9 @@ test("三名普通角色沿同一任务自动接力，每段有独立线程，�
   assert.equal(db.list("all").length, 1);
   assert.equal(db.get(1).state, "done");
   assert.equal(db.get(1).handoffs, 2);
+  assert.equal(sent.filter((s) => s.includes("已接单")).length, 3);
+  assert.ok(sent.some((s) => /角色1 已接单[\s\S]*角色0 → 角色1 · 资料已准备/.test(s)));
+  assert.ok(sent.some((s) => /角色2 已接单[\s\S]*角色1 → 角色2 · 初稿已完成/.test(s)));
   assert.ok(db.history(1).some((e) => e.body.includes("资料已准备")));
 });
 test("拒绝向协作清单外的角色转交任务", (t) => {

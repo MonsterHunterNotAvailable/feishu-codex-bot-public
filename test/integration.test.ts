@@ -11,6 +11,19 @@ import { Output } from "../src/feishu/output.ts";
 import { inputOf, sendLocalFile } from "../src/feishu/input.ts";
 import { loadTeam } from "../src/config.ts";
 
+test("队列根据实际执行事件区分正在处理和长时间没有进展", (t) => {
+  let now = 100;
+  t.mock.method(Date, "now", () => now);
+  const out = new Output(new FakeBot(), "chat", "助手");
+  out.onEvent({ method: "item/started", params: { item: { type: "commandExecution" } } });
+  assert.match(out.activity, /正在运行命令 · 0 秒/);
+  now += 95000;
+  assert.match(out.activity, /95 秒没有新进展.*正在运行命令/);
+  out.onEvent({ method: "item/started", params: { item: { type: "fileChange" } } });
+  assert.match(out.activity, /正在修改文件 · 95 秒/);
+  out.dispose();
+});
+
 test("四个应用都在当前会话显示设置，回调校验身份、版本和目标", async (t) => {
   const { hub, db, bots } = mockHub(t, makeTeam(4, true));
   for (const [id, b] of bots) {

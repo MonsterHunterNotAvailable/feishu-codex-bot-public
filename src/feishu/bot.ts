@@ -1,6 +1,7 @@
 // 飞书接入：一个机器人一个应用、一条长连接；发消息、更新卡片、读群消息。
 import { check } from "../config.ts";
 import * as lark from "@larksuiteoapi/node-sdk";
+import { noticeTicket } from "./questions.ts";
 
 /** 消息里要交给 agent 的附件。 */
 export type Attachment = { messageId: string; type: "image" | "audio" | "file"; key: string; name?: string };
@@ -112,17 +113,32 @@ export class Bot {
     return { data: Buffer.concat(chunks), mimeType: String(res.headers["content-type"]) };
   }
 
-  /** 群里最近 50 条消息，从新到旧。 */
-  private async recent(chatId: string): Promise<any[]> {
+  /** 从新到旧。 */
+  private async recent(chatId: string, pageSize = 50): Promise<any[]> {
     const res = await this.channel.rawClient.im.v1.message.list({
       params: {
         container_id_type: "chat",
         container_id: chatId,
         sort_type: "ByCreateTimeDesc",
-        page_size: 50,
+        page_size: pageSize,
       },
     });
     return res.data?.items ?? [];
+  }
+
+  async previousTicket(msg: lark.NormalizedMessage) {
+    const items = await this.recent(msg.chatId, 8);
+    const event = items.findIndex((m) => m.message_id === msg.messageId);
+    const at = Number(msg.createTime);
+    const previous = items.find(
+      (m, i) =>
+        !m.deleted &&
+        m.msg_type !== "system" &&
+        (event >= 0 ? i > event : Number(m.create_time) < (at < 1e11 ? at * 1000 : at)),
+    );
+    if (previous?.sender?.sender_type !== "app" || previous.sender.id !== this.appId) return;
+    const { line } = await convert(previous, () => "本助手", this.channel.botIdentity!);
+    return noticeTicket(line);
   }
 
   /** 群里最近 50 条消息里 @ 过的人和机器人：名字和这个应用看到的 open_id。 */
@@ -257,21 +273,22 @@ export function renderCard(v: CardView): object {
   };
 }
 
-export type Port = Pick<
-  Bot,
-  | "appId"
-  | "botName"
-  | "sendCard"
-  | "updateCard"
-  | "sendText"
-  | "sendFile"
-  | "download"
-  | "mentioned"
-  | "history"
-  | "message"
-  | "notify"
-  | "typing"
-  | "removeTyping"
-  | "pin"
-  | "unpin"
->;
+export type Port = Partial<Pick<Bot, "previousTicket">> &
+  Pick<
+    Bot,
+    | "appId"
+    | "botName"
+    | "sendCard"
+    | "updateCard"
+    | "sendText"
+    | "sendFile"
+    | "download"
+    | "mentioned"
+    | "history"
+    | "message"
+    | "notify"
+    | "typing"
+    | "removeTyping"
+    | "pin"
+    | "unpin"
+  >;

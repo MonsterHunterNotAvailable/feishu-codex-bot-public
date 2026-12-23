@@ -17,7 +17,7 @@ src/cli.ts src/hub.ts src/maintenance.ts src/config.ts
 src/cards/index.ts src/cards/controller.ts
 src/codex/sessions.ts src/codex/chat.ts src/codex/roles.ts src/codex/turn.ts src/codex/rpc.ts src/codex/settings.ts
 src/feishu/bot.ts src/feishu/asr.ts src/feishu/sherpa-onnx-node.d.ts src/feishu/input.ts
-src/feishu/markdown.ts src/feishu/output.ts
+src/feishu/markdown.ts src/feishu/output.ts src/feishu/questions.ts
 src/scheduler/index.ts src/scheduler/timers.ts src/tasks/store.ts
 src/workflows/policy.ts src/workflows/flow.ts src/workflows/git.ts
 test/helpers.ts test/channel.ts test/integration.test.ts test/core.test.ts test/workflow.test.ts

@@ -9,9 +9,10 @@ export type Actor = {
   at: number;
   message: string;
   replyTo?: string;
+  discussionAt?: number;
 };
 const reset = { thread: undefined, turn: undefined, attempt: undefined };
-const next = { ...reset, state: "queued" as const, prompt: undefined };
+const next = { ...reset, state: "queued" as const, prompt: undefined, retrying: undefined };
 export class Flow {
   constructor(
     readonly db: Store,
@@ -91,7 +92,9 @@ export class Flow {
     const feedback = t.pendingNote ? [t.feedback, detail, t.pendingNote].filter(Boolean).join("\n") : detail;
     t = { ...t, ...patch, feedback, pendingNote: undefined, issues: counts };
     if (issues.some((x) => counts[x.key] >= 3)) return this.ask(t, "retry", detail, this.team.roles[0].id);
-    return this.db.save({ ...t, ...next }, detail);
+    // A review returning to the author is a real handoff. A retry by the
+    // same worker is progress on the original claim, not a new assignment.
+    return this.db.save({ ...t, ...next, retrying: !patch.role }, detail);
   }
   private reviewIssues(t: Task, findings: Finding[]) {
     const blocks: { key: string; message: string }[] = [];
@@ -265,6 +268,7 @@ export class Flow {
         receipt.app === actor.app &&
         receipt.owner === actor.sender &&
         actor.at >= receipt.at &&
+        !(actor.discussionAt && actor.discussionAt > receipt.at) &&
         (!actor.replyTo || actor.replyTo === receipt.message) &&
         (!id || id === t.id)
       );

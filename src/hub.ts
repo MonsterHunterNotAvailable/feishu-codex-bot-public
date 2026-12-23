@@ -12,6 +12,7 @@ import { Chats, type ChatBridge } from "./codex/chat.ts";
 import { apply, catalog, snapshot } from "./codex/settings.ts";
 import { propose } from "./codex/roles.ts";
 import { Store } from "./tasks/store.ts";
+import { followup, statusShortcut } from "./feishu/questions.ts";
 
 const aliases: Record<string, string> = {
   new: "clear",
@@ -137,9 +138,18 @@ export class Hub {
       const text = (m.content ?? "").trim();
       if (!group && isOwner) {
         if (text.startsWith("/") || text === "模型设置") return await this.command(ctx, text, m.messageId);
+        if (!this.bridge && m.chatType === "p2p" && !m.resources?.length) {
+          const shortcut = statusShortcut(text, this.chats.status(ctx.role, m.chatId).busy);
+          if (shortcut) return await this.command(ctx, shortcut, m.messageId);
+        }
         const answer = this.bridge ? undefined : decision(text);
         const target =
-          !this.bridge && m.chatType === "p2p" && m.replyToMessageId && text && !m.resources?.length
+          !this.bridge &&
+          m.chatType === "p2p" &&
+          m.replyToMessageId &&
+          text &&
+          !m.resources?.length &&
+          !followup(text)
             ? this.db.replyTask({ app: id, owner, message: m.replyToMessageId })
             : undefined;
         if (target) {
@@ -159,6 +169,7 @@ export class Hub {
               at: at < 1e11 ? at * 1000 : at,
               message: m.messageId,
               replyTo: m.replyToMessageId,
+              discussionAt: this.chats.discussionAt(ctx.role, m),
             },
             answer,
           );
