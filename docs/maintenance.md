@@ -27,6 +27,8 @@ npm run check
 | --- | --- | --- |
 | 已发单却没有接单消息 | 单号、角色、剩余槽、通知是否送达、应用连接 | core、integration |
 | 回复接单消息没有接着做 | 所有者私聊、应用、原消息 ID、送达回执和原单状态 | replies、sessions |
+| 长回复只显示省略号或进展一闪就消失 | 核对 `Output.onEvent` 是否收到完整的 `agentMessage` 公开进展。随后触发一次工具调用，检查 `Output.view` 的正文仍为最近一条进展、下方动作随事件更新。结束后检查同一消息只留最终答复 | integration |
+| 引用卡片或紧跟卡片追问时找不到原单 | 用同一张卡核对消息详情和历史列表。两处都传 `card_msg_content_type=user_card_content`，确认 `cardText` 读到正文开头的单号。普通卡片的“已回复”仅表示答复结束 | replies、integration |
 | 卡片或确认点了没反应 | 当前应用、私聊操作者、卡片版本、表单字段、回执顺序 | integration |
 | 完整文字已到，卡片仍在进行中 | 查本轮结束时间和已发送消息的更新回执。`230099` 中的 `11310` 表示卡内表格过多。核对原卡已完成、正文只交付一次，不要重跑任务 | compat、integration |
 | 定时期间挡住其他工作 | sleeping 是否占槽，timer.next 是否已过，时区 | core |

@@ -16,12 +16,86 @@ test("队列根据实际执行事件区分正在处理和长时间没有进展",
   t.mock.method(Date, "now", () => now);
   const out = new Output(new FakeBot(), "chat", "助手");
   out.onEvent({ method: "item/started", params: { item: { type: "commandExecution" } } });
-  assert.match(out.activity, /正在运行命令 · 0 秒/);
+  assert.match(out.activity, /正在运行命令 · 已用 0 秒/);
   now += 95000;
-  assert.match(out.activity, /95 秒没有新进展.*正在运行命令/);
+  assert.match(out.activity, /1 分 35 秒没有新进展.*正在运行命令/);
   out.onEvent({ method: "item/started", params: { item: { type: "fileChange" } } });
-  assert.match(out.activity, /正在修改文件 · 95 秒/);
+  assert.match(out.activity, /正在修改文件 · 已用 1 分 35 秒/);
   out.dispose();
+});
+
+test("工具切换不会盖掉公开进展，原卡只留最新一条，回答和收尾都会清掉进展", async (t) => {
+  let now = 10000;
+  t.mock.method(Date, "now", () => now);
+  const bot = new FakeBot();
+  const out = new Output(bot, "chat", "助手");
+  t.after(() => out.dispose());
+  out.show("input");
+  const event = (method: string, item: object) => out.onEvent({ method, params: { item } });
+  const note = (id: string, text: string) => {
+    const item = { type: "agentMessage", phase: "commentary", id };
+    event("item/started", item);
+    event("item/completed", { ...item, text });
+  };
+  const contents = async () => {
+    out.flush();
+    await delay(0);
+    return bot.cards.get("card0").card.body.elements;
+  };
+  note("a", "先核对昨天的记录。");
+  event("item/started", { type: "reasoning", text: "内部过程" });
+  now += 214000;
+  event("item/started", { type: "commandExecution", command: "sh read-logs.sh --private" });
+  const first = await contents();
+  assert.equal(first[0].text?.content ?? first[0].content, "先核对昨天的记录。");
+  assert.match(first[1].text.content, /正在查日志.*3 分 34 秒/);
+  assert.doesNotMatch(JSON.stringify(first), /内部过程|read-logs|--private/);
+  assert.ok(first.some((e: any) => e.tag === "button"));
+  note("b", "已核对 12 条，\n还差 2 条。");
+  event("item/started", { type: "commandExecution", command: "npm test" });
+  const next = await contents();
+  assert.equal(next[0].text.content, "已核对 12 条， 还差 2 条。");
+  assert.match(next[1].text.content, /正在跑测试/);
+  assert.doesNotMatch(JSON.stringify(next), /昨天/);
+  event("item/completed", { type: "commandExecution", aggregatedOutput: "私有输出" });
+  const done = await contents();
+  assert.match(done[1].text.content, /正在分析结果/);
+  assert.doesNotMatch(JSON.stringify(done), /正在跑测试|私有输出/);
+  out.onEvent({ method: "item/agentMessage/delta", params: { itemId: "answer", delta: "都查完了。" } });
+  const streaming = await contents();
+  assert.equal(streaming[0].content, "都查完了。");
+  assert.doesNotMatch(JSON.stringify(streaming), /还差/);
+  await out.finish();
+  assert.equal(bot.cards.size, 1);
+  const final = bot.cards.get("card0").card.body.elements;
+  assert.equal(final.length, 1);
+  assert.equal(final[0].content, "都查完了。");
+  assert.equal(bot.messages.length + bot.typed.size, 0);
+});
+
+test("还没收到进展时显示实际动作，卡片定时刷新不冒充新进展", async (t) => {
+  let now = 10000;
+  t.mock.method(Date, "now", () => now);
+  const bot = new FakeBot();
+  const out = new Output(bot, "chat", "助手");
+  t.after(() => out.dispose());
+  out.show();
+  const item = { type: "commandExecution", command: "cat private-file", commandActions: [{ type: "read" }] };
+  out.onEvent({ method: "item/started", params: { item } });
+  now += 3000;
+  out.flush();
+  await delay(0);
+  const card = () => bot.cards.get("card0").card.body.elements;
+  assert.equal(card()[0].text?.content ?? card()[0].content, "正在核对文件");
+  assert.equal(card()[1].text.content, "已用 3 秒");
+  now += 92000;
+  out.flush();
+  await delay(0);
+  assert.match(JSON.stringify(card()), /没有新进展/);
+  assert.doesNotMatch(JSON.stringify(card()), /private-file/);
+  out.stop();
+  await out.finish();
+  assert.doesNotMatch(JSON.stringify(card()), /核对文件|没有新进展|已用|button/);
 });
 
 test("四个应用都在当前会话显示设置，回调校验身份、版本和目标", async (t) => {
@@ -227,6 +301,19 @@ test("输入中表情全程可撤，进度与正文分开，失败或超长自�
   assert.equal(bot.messages.length, 4);
   assert.equal(bot.typed.size, 0);
 });
+test("回复已送达不代表任务完成，暂停说明不能被标为成功", async () => {
+  const bot = new FakeBot();
+  const id = await bot.sendCard("chat", {});
+  const out = new Output(bot, "chat", "助手", id);
+  out.show("input");
+  await out.finish(undefined, "还没上线，正在排查原因。");
+  const card = bot.cards.get(id).card;
+  assert.equal(card.header.title.content, "助手 · 已回复");
+  assert.notEqual(card.header.template, "green");
+  assert.equal(card.body.elements[0].content, "还没上线，正在排查原因。");
+  assert.equal(bot.messages.length + bot.typed.size, 0);
+});
+
 test("七张表流式写入和收尾都只更新同一张卡片，不另外发送原文", async () => {
   const bot = new FakeBot();
   const update = bot.updateCard.bind(bot);
@@ -255,7 +342,7 @@ test("七张表流式写入和收尾都只更新同一张卡片，不另外发�
   const card = bot.cards.get("card0").card;
   assert.equal(rejected, 0);
   assert.equal(bot.cards.size, 1);
-  assert.match(card.header.title.content, /完成/);
+  assert.equal(card.header.title.content, "助手 · 已回复");
   for (let i = 1; i <= 7; i++) assert.ok(card.body.elements[0].content.includes("第" + i + "天"));
   assert.equal(bot.messages.length + bot.typed.size, 0);
 });
@@ -310,7 +397,7 @@ test("进度请求在收尾期间失败时仍写入最终卡，富文本被拒�
   await finished;
   const card = bot.cards.get(id).card;
   assert.equal(bot.messages.length + bot.typed.size, 0);
-  assert.match(card.header.title.content, /完成/);
+  assert.equal(card.header.title.content, "助手 · 已回复");
   assert.equal(card.body.elements[0].text.content, "完整内容");
   assert.equal(card.body.elements.length, 1);
 });
@@ -328,7 +415,7 @@ test("正文无法放入卡片时先移除进行中和停止按钮，原文只�
   };
   await Promise.all([out.finish(undefined, body), out.finish(undefined, body)]);
   const card = JSON.stringify(bot.cards.get(id).card);
-  assert.match(card, /完成.*下方/);
+  assert.match(card, /已回复.*下方/);
   assert.doesNotMatch(card, /进行中|停止|完整答复/);
   assert.deepEqual(
     bot.messages.map((m) => m.text),

@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalize } from "@larksuiteoapi/node-sdk";
 import { Hub } from "../src/hub.ts";
-import { Bot } from "../src/feishu/bot.ts";
-import { followup, noticeTicket, statusShortcut } from "../src/feishu/questions.ts";
+import { Bot, renderCard } from "../src/feishu/bot.ts";
+import { followup, noticeTicket, statusShortcut, taskContext } from "../src/feishu/questions.ts";
 import { Store } from "../src/tasks/store.ts";
 import { fixture, makeTeam } from "./helpers.ts";
 import { message, mockHub, type FakeBot } from "./channel.ts";
@@ -87,6 +87,40 @@ test("只认当前私聊中紧邻问题的本应用通知，忽略抢先到达�
   assert.equal(await bot.previousTicket(msg), undefined);
   items[2] = question;
   assert.equal(await bot.previousTicket(msg), undefined);
+});
+
+test("引用或紧跟新版回复卡追问时读取正文，避免只收到客户端升级提示", async () => {
+  const bot = new Bot("test", "test");
+  const msg = message("结论呢？");
+  const card = renderCard({
+    role: "helper",
+    state: "done",
+    stopping: false,
+    text: "T-2 还在等测试结果。",
+    step: "",
+    footer: "",
+    runId: "example",
+  });
+  const getCard = async ({ params }: { params?: { card_msg_content_type?: string } }) => {
+    const content = params?.card_msg_content_type === "user_card_content"
+      ? card
+      : { title: "helper · 已回复", elements: [{ text: "请升级至最新版本客户端，以查看内容" }] };
+    const item = {
+      sender: { sender_type: "app", id: bot.appId },
+      message_id: "reply",
+      create_time: String(Date.now() - 1000),
+      msg_type: "interactive",
+      body: { content: JSON.stringify(content) },
+    };
+    return { data: { items: [item] } };
+  };
+  Object.assign(bot.channel.rawClient.im.v1.message, { list: getCard, get: getCard });
+  const info = async (id: number) => "当前进度 " + id;
+  const quoted = await bot.message("reply", () => "本助手");
+  assert.match(quoted.line, /^\[本助手\] T-2 还在等测试结果/);
+  const reply = await taskContext(bot, { ...msg, replyToMessageId: "reply" }, quoted.line, info);
+  assert.match(reply ?? "", /当前进度 2/);
+  assert.equal(await taskContext(bot, msg, undefined, info), reply);
 });
 
 test("追问结合任务板，点名优先于引用，引用优先于最近通知，不会补单或授权", async (t) => {

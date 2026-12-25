@@ -121,6 +121,7 @@ export class Bot {
         container_id: chatId,
         sort_type: "ByCreateTimeDesc",
         page_size: pageSize,
+        card_msg_content_type: "user_card_content",
       },
     });
     return res.data?.items ?? [];
@@ -175,7 +176,10 @@ export class Bot {
 
   /** 人回复的那条消息。 */
   async message(messageId: string, roleOfApp: RoleOfApp): Promise<{ line: string; media: Attachment[] }> {
-    const res = await this.channel.rawClient.im.v1.message.get({ path: { message_id: messageId } });
+    const res = await this.channel.rawClient.im.v1.message.get({
+      path: { message_id: messageId },
+      params: { card_msg_content_type: "user_card_content" },
+    });
     return convert(res.data!.items![0], roleOfApp, this.channel.botIdentity!);
   }
 }
@@ -225,7 +229,8 @@ function cardText(content: string): string {
         else collect(x);
       }
   };
-  collect(c);
+  // 2.0 卡片的标题可能排在正文前。追问按正文开头的单号关联。
+  collect(c?.body?.elements ?? c);
   return out.join(" ") || "[卡片]";
 }
 
@@ -242,8 +247,8 @@ export type CardView = {
   runId: string;
 };
 
-const STATE_LABEL = { running: "进行中", done: "完成", failed: "失败", cancelled: "已停止" };
-const STATE_COLOR = { running: "blue", done: "green", failed: "red", cancelled: "grey" };
+const STATE_LABEL = { running: "进行中", done: "已回复", failed: "失败", cancelled: "已停止" };
+const STATE_COLOR = { running: "blue", done: "grey", failed: "red", cancelled: "grey" };
 export function renderCard(v: CardView): object {
   const content = v.text || "…";
   const elements: object[] = [

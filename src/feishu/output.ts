@@ -23,6 +23,30 @@ export const steps: Record<string, string> = {
   sleep: "等待执行结果",
   collabAgentToolCall: "正在协作",
 };
+
+function duration(seconds: number) {
+  if (seconds < 60) return seconds + " 秒";
+  const rest = seconds % 60;
+  return Math.floor(seconds / 60) + " 分" + (rest ? " " + rest + " 秒" : "钟");
+}
+
+// Only fixed labels go on the card. Never echo the command, paths, output or reasoning.
+function commandStep(item: { command?: string; commandActions?: { type: string }[] }) {
+  const cmd = item.command ?? "";
+  if (/\b(?:logs\.sh|journalctl|(?:docker|kubectl) logs)\b/i.test(cmd)) return "正在查日志";
+  if (/\bmetrics\.sh\b/i.test(cmd)) return "正在查运行指标";
+  if (/\b(?:go test|cargo test|pytest|unittest|node --test|(?:npm|pnpm) (?:run )?test)\b/.test(cmd))
+    return "正在跑测试";
+  if (/\bboard (?:show|ls|ping)\b/.test(cmd)) return "正在查任务进度";
+  if (/\bgit (?:diff|status|show|log)\b/.test(cmd)) return "正在核对代码改动";
+  if (
+    item.commandActions?.some((a) => ["read", "search", "listFiles"].includes(a.type)) ||
+    /\b(?:rg|grep|cat|sed|head|tail|ls|find)\b/.test(cmd)
+  )
+    return "正在核对文件";
+  return steps.commandExecution;
+}
+
 export class Output {
   readonly id = randomUUID();
   private start = Date.now();
@@ -35,7 +59,8 @@ export class Output {
   private lastError = "";
   private step = "正在处理";
   private messages = new Map<string, string>();
-  private progress = new Set<string>();
+  private commentaryIds = new Set<string>();
+  private progress = "";
   private done = false;
   private lastFlush = 0;
   private stopped = false;
@@ -78,55 +103,76 @@ export class Output {
   get text() {
     return [...this.messages.values()].join("\n\n");
   }
+  private get action() {
+    const quiet = Math.floor((Date.now() - this.lastEvent) / 1000);
+    if (this.stopped) return "正在停止";
+    return quiet >= 90 ? `已有 ${duration(quiet)}没有新进展。上次状态为${this.step}` : this.step;
+  }
+  private get elapsed() {
+    return "已用 " + duration(Math.floor((Date.now() - this.start) / 1000));
+  }
   get activity() {
-    const now = Date.now();
-    const elapsed = Math.floor((now - this.start) / 1000);
-    const quiet = Math.floor((now - this.lastEvent) / 1000);
-    return quiet >= 90
-      ? `已有 ${quiet} 秒没有新进展。上次状态为${this.step}`
-      : `${this.step} · ${elapsed} 秒`;
+    return this.action + " · " + this.elapsed;
   }
   get visible() {
     return this.active;
   }
   stop() {
     this.stopped = true;
-    this.step = "正在停止";
     if (this.cardId) this.flush();
   }
   onEvent({ method, params: p }: Notification) {
     if (method.startsWith("item/") || method === "turn/started") this.lastEvent = Date.now();
     const item = p.item;
+    let freshText = false;
     if (method === "item/started") {
-      if (item.phase === "commentary") this.progress.add(item.id);
-      if (steps[item.type]) this.step = steps[item.type];
+      if (item.phase === "commentary") this.commentaryIds.add(item.id);
+      if (item.type === "commandExecution") this.step = commandStep(item);
+      else if (steps[item.type]) this.step = steps[item.type];
     }
-    if (method === "item/agentMessage/delta" && !this.progress.has(p.itemId)) {
+    if (method === "item/agentMessage/delta" && !this.commentaryIds.has(p.itemId)) {
       this.messages.set(p.itemId, (this.messages.get(p.itemId) ?? "") + p.delta);
       this.step = "正在回复";
+      freshText = true;
     }
     if (method === "item/completed" && item.type === "agentMessage") {
-      if (item.phase === "commentary" || this.progress.has(item.id)) {
+      if (item.phase === "commentary" || this.commentaryIds.has(item.id)) {
         this.messages.delete(item.id);
-        this.step = item.text?.slice(0, 180) || "正在处理";
-      } else if (item.text) this.messages.set(item.id, item.text);
+        const note = answerText(item.text ?? "").replace(/\s+/g, " ").trim();
+        const chars = Array.from(note);
+        if (note) this.progress = chars.length > 140 ? chars.slice(0, 139).join("") + "…" : note;
+      } else if (item.text) {
+        this.messages.set(item.id, item.text);
+        this.step = "正在回复";
+      }
+      freshText = true;
     }
+    if (
+      method === "item/completed" &&
+      ["commandExecution", "mcpToolCall", "dynamicToolCall", "webSearch", "fileChange"].includes(item.type)
+    )
+      this.step = "正在分析结果";
     if (method === "turn/completed") {
       if (p.turn.status === "failed") this.lastError = "本轮未完成，请检查模型连接或额度。";
       if (p.turn.status === "interrupted") this.stopped = true;
     }
     if (method === "error" && p.willRetry) this.step = "连接中断，正在重试";
-    if (this.active && Date.now() - this.start >= 2000 && Date.now() - this.lastFlush >= 1000) this.flush();
+    const now = Date.now();
+    if (this.active && now - this.start >= 2000 && now - this.lastFlush >= (freshText ? 1000 : 5000))
+      this.flush();
   }
   private view(text: string, plain = false) {
+    // Keep the latest complete public update visible while tools and status change below it.
+    const waiting = this.state === "running" && !text.trim();
+    const note = !this.stopped && this.progress;
     return renderCard({
       role: this.role,
       runId: this.id,
       state: this.state,
       stopping: this.stopped,
-      text,
-      plain,
-      step: this.activity,
+      text: waiting ? note || this.action : text,
+      plain: waiting || plain,
+      step: waiting && !note ? this.elapsed : this.activity,
       footer: "",
     });
   }
