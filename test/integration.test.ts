@@ -465,3 +465,55 @@ test("已有外部工作流的团队只用同一任务板，面板、模型派�
   assert.equal(db.list().length, 0);
   assert.equal(db.timers().length, 0);
 });
+test("岗位规则更新后，老会话在下一轮补一次当前规则，失败会重试，提示只进输入", async (t) => {
+  const { hub: base, home, team, rpc, apps, app, bot, db } = mockHub(t);
+  base.stop();
+  let instructions = "旧规则";
+  const open = () =>
+    new Hub(home, team, db, rpc, apps, undefined, 2, {
+      chat: {
+        configure: () => ({ instructions, hint: "简短回答" }),
+        assign: async () => "",
+      },
+      panel: async () => undefined,
+      receive: async () => false,
+    });
+  const injected = () => rpc.calls.filter((c) => c.method === "thread/inject_items");
+  const turns = () => rpc.calls.filter((c) => c.method === "turn/start");
+  let hub = open();
+  t.after(() => hub.stop());
+  await hub.start();
+  await hub.receive(app, message("第一问"));
+  await delay(10);
+  assert.equal(injected().length, 0);
+  assert.equal(turns()[0].p.input[0].text, "简短回答");
+  assert.match(turns()[0].p.input.at(-1).text, /第一问/);
+  hub.stop();
+  // 重启后原线程仍持有旧规则。
+  instructions = "新规则";
+  hub = open();
+  await hub.start();
+  const request = rpc.request.bind(rpc);
+  let fail = true;
+  rpc.request = async (method: string, p: any) => {
+    if (method === "thread/inject_items" && fail) {
+      fail = false;
+      throw new Error("offline");
+    }
+    return request(method, p);
+  };
+  for (const q of ["第二问", "第三问", "第四问"]) {
+    await hub.receive(app, message(q));
+    await delay(10);
+  }
+  assert.equal(turns().length, 4, "补规则失败不影响回答");
+  assert.equal(new Set(turns().map((c) => c.p.threadId)).size, 1);
+  assert.equal(injected().length, 1);
+  const { threadId, items } = injected()[0].p;
+  assert.equal(threadId, turns()[0].p.threadId);
+  assert.equal(items[0].role, "developer");
+  assert.match(items[0].content[0].text, /取代本会话更早[\s\S]*新规则/);
+  assert.doesNotMatch(items[0].content[0].text, /旧规则/);
+  assert.ok(rpc.calls.indexOf(injected()[0]) < rpc.calls.indexOf(turns()[2]));
+  assert.equal(bot.typed.size, 0);
+});

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { NormalizedMessage } from "@larksuiteoapi/node-sdk";
 import { check, friendly, type Role, type Team, workdir } from "../config.ts";
 import type { Port } from "../feishu/bot.ts";
@@ -25,6 +26,7 @@ type Saved = {
   usage?: string;
   actor?: string;
   askedAt?: number;
+  rules?: string;
 };
 type Live = {
   out: Output;
@@ -38,6 +40,7 @@ type Live = {
   queued?: NormalizedMessage;
 };
 type Chat = { saved: Saved; role: Role; bot: Port; live?: Live; ready?: boolean; chain: Promise<void> };
+const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 const key = (s: Pick<Saved, "app" | "role" | "chat">) => "chat:" + [s.app, s.role, s.chat].join(":");
 const tool = (name: string, description: string, params: Record<string, object>) => ({
   type: "function",
@@ -48,7 +51,11 @@ const tool = (name: string, description: string, params: Record<string, object>)
 type Assign = (from: string, to: string, title: string) => number;
 /** An embedded team can keep its own workflow, workspace rules and file boundary. */
 export type ChatBridge = {
-  configure?: (role: Role, chat: string, privateOwner: boolean) => { instructions: string; config?: object };
+  configure?: (
+    role: Role,
+    chat: string,
+    privateOwner: boolean,
+  ) => { instructions: string; config?: object; hint?: string };
   assign: (from: string, to: string, title: string, key: string) => Promise<string>;
   taskInfo?: (id: number) => Promise<string | undefined>;
   sendFile?: (role: Role, chat: string, path: string) => Promise<string>;
@@ -265,6 +272,8 @@ export class Chats {
         if (live.stopping || chat.live !== live) return;
         await this.ensure(chat).catch(openingFailed);
         const { input, seen, quoted } = await inputOf(this.home, chat.bot, msg, chat.saved.seen, judge);
+        const hint = this.bridge?.configure?.(role, s.chat, s.privileged).hint;
+        if (hint) input.unshift(textInput(hint));
         if (s.privileged) {
           const context = await taskContext(chat.bot, msg, quoted, (id) => this.taskInfo(id));
           if (context) input.unshift(textInput(context));
@@ -285,6 +294,7 @@ export class Chats {
             if (live.busy) throw e;
           }
         }
+        await this.refreshRules(chat);
         const settings = await turnSettings(this.rpc, this.db, workdir(this.home, role), role.id);
         if (live.stopping || chat.live !== live) return;
         const result = await this.rpc.request("turn/start", { ...params, ...settings });
@@ -332,6 +342,32 @@ export class Chats {
     );
     return custom?.config ? { ...opts, config: custom.config } : opts;
   }
+  // Codex keeps the instructions a thread started with until it compacts, and ignores
+  // newer ones on resume. Append the current rules once whenever they change.
+  private async refreshRules(chat: Chat) {
+    const s = chat.saved;
+    const text = this.config(chat).developerInstructions;
+    const rules = digest(text);
+    if (s.rules === rules) return;
+    try {
+      await this.rpc.request("thread/inject_items", {
+        threadId: s.thread,
+        items: [
+          {
+            type: "message",
+            role: "developer",
+            content: [
+              { type: "input_text", text: "以下是当前生效的完整规则，取代本会话更早的岗位和回复规则。\n" + text },
+            ],
+          },
+        ],
+      });
+      s.rules = rules;
+      this.save(chat);
+    } catch {
+      console.warn("当前规则未能写入会话，下一条消息重试。");
+    }
+  }
   private async resume(chat: Chat, purpose: "recover" | "next") {
     const s = chat.saved;
     const before = s.thread!;
@@ -370,12 +406,10 @@ export class Chats {
         }),
       );
     const ephemeral = chat.role.sessions?.chat === "ephemeral";
-    const r = await this.rpc.request("thread/start", {
-      ...this.config(chat),
-      dynamicTools: tools,
-      ephemeral,
-    });
+    const opts = this.config(chat);
+    const r = await this.rpc.request("thread/start", { ...opts, dynamicTools: tools, ephemeral });
     s.thread = r.thread.id;
+    s.rules = digest(opts.developerInstructions);
     chat.ready = true;
     this.byThread.set(r.thread.id, chat);
     this.save(chat);

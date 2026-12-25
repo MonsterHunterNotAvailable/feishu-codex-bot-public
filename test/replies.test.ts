@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { normalize } from "@larksuiteoapi/node-sdk";
 import { Hub } from "../src/hub.ts";
 import { Bot } from "../src/feishu/bot.ts";
-import { followup, statusShortcut } from "../src/feishu/questions.ts";
+import { followup, noticeTicket, statusShortcut } from "../src/feishu/questions.ts";
 import { Store } from "../src/tasks/store.ts";
 import { fixture, makeTeam } from "./helpers.ts";
 import { message, mockHub, type FakeBot } from "./channel.ts";
@@ -58,6 +58,13 @@ test("短状态问题直接显示看板或当前队列，复杂要求仍交给�
   assert.equal(rpc.calls.filter((c) => c.method === "turn/start").length, 1);
 });
 
+test("单号在通知开头或首行末尾都能认出，正文里提到的别的单不算", () => {
+  assert.equal(noticeTicket("[本助手] T-12 已完成"), 12);
+  assert.equal(noticeTicket("[本助手] 导出报表，有结果了（T-12）\n顺带看了 T-9。"), 12);
+  assert.equal(noticeTicket("[本助手] 上线后 30 分钟没发现异常（T-12，节点一）\n正常"), 12);
+  assert.equal(noticeTicket("[本助手] 导出报表做完了\n见（T-9）"), undefined);
+  assert.equal(noticeTicket("[人] 导出报表（T-12）"), undefined);
+});
 test("只认当前私聊中紧邻问题的本应用通知，忽略抢先到达的下一条消息", async () => {
   const bot = new Bot("test", "test");
   const msg = message("什么原因？");
