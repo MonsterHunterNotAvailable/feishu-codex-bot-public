@@ -193,6 +193,7 @@ test("停止、清空、切换、压缩和订阅额度命令互不混淆", async
   await send("长任务");
   await send("补充要求");
   assert.ok(rpc.calls.some((c) => c.method === "turn/steer"));
+  assert.equal(bot.messages.filter((m) => m.text === "看到了，会在上面那条里一起回答。").length, 1);
   assert.equal(bot.typed.size, 2);
   await send("/stop");
   assert.ok(rpc.calls.some((c) => c.method === "turn/interrupt"));

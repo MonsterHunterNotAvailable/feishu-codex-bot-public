@@ -289,6 +289,9 @@ export class Chats {
             await this.rpc.request("turn/steer", { ...params, expectedTurnId: live.turn });
             chat.saved.seen = seen;
             this.save(chat);
+            // The answer grows in the card above, so say so where the person is looking.
+            if (msg.chatType === "p2p")
+              await chat.bot.sendText(s.chat, "看到了，会在上面那条里一起回答。").catch(() => {});
             return;
           } catch (e) {
             if (live.busy) throw e;
